@@ -85,6 +85,8 @@ page:              # cues in the Korean handout
     - "웃(?:으며|으면서|었|는다|음|어 ?보)|농담|한숨|화를 내며|목소리를 높|머뭇"
   claim_verb:      # a line that ends on a saying or thinking verb ('~라고 본다', '~을 내다본다'): many of them read as minutes
     - "(?:본다|말한다|설명한다|덧붙인다|내다본다|짐작한다|강조한다|평가한다|믿는다|기억한다|떠올린다|꼽는다|전한다|밝힌다|주장한다|어림한다|추산한다|예상한다)[.]?$"
+  view_verb:       # verbs of a view ('~로 본다', '~을 내다본다'): attribution the claims check asks for, not narration
+    - "(?:본다|내다본다|짐작한다|믿는다|예상한다|추산한다|어림한다|평가한다|주장한다|생각한다|전망한다|기대한다|의심한다)[.]?$"
   attrib_verb:     # verbs that close an attributed line ('X는 ~라고 본다')
     - "(?:본다|말한다|부른다|꼽는다|든다|덧붙인다|기억한다|믿는다|내다본다|추산한다|설명한다|전한다|꺼낸다|읽는다|한다|했다|이다|였다)[.]?$"
   host_lead:       # a line that ends on a host's move ('X는 ~라고 묻는다'); followed by a guest's line it reads as a transcript
@@ -138,7 +140,6 @@ limits:            # warning thresholds; each says what it guards
   attribution_share: 0.3     # share of a section's body lines that name who said it: above it the section reads as minutes
   attribution_min: 3         # ... and at least this many lines
   claim_verb_post: 0.6       # share of one post's lines ending in a saying verb (per post: a document ratio pushed names off claims)
-  name_per_post: 2           # lines of one post that name the same speaker
   cleft_max: 3               # '~라는 것이 X의 판단이다' lines in the document: more is a template
   table_repeat: 0.6          # share of a table's words already in the paragraph before it: filler
   quote_repeat: 0.6          # share of a quote's words already in the post before it
@@ -148,7 +149,7 @@ limits:            # warning thresholds; each says what it guards
   lead_repeat: 0.55          # bigram similarity of a lead line and the first lines under it: the post restates the lead
   statement_repeat: 5        # the same statement (similarity 0.5) this many times in the handout
   claim_verb_share: 0.06     # share of body lines ending in a saying/thinking verb: above it the handout reads as minutes
-  name_share: 0.12           # share of body lines that name one speaker: above it, write exposition and name them where it matters
+  follow_up_words: 12       # a host question shorter than this (or picking up the answer's words) does not open a new topic
   quote_share: 0.3           # a guest who spoke this share of the words has at least one quote
   chart_width: 60            # a chart printed narrower than this (% of the column) has unreadable axis text
   blank_page: 0.3            # a page whose bottom this share is blank (not the last page): warning

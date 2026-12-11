@@ -19,6 +19,7 @@ Commands
     turns <run>                    the transcript with resolved speakers and ASR corrections -> <run>/work/turns.md
     voice <run> [--audio F]        optional: check the speakers given to turns against the recording's voices
                                    (resemblyzer in a venv of its own, ffmpeg) -> <run>/work/voice.md, cuts-voice.tsv
+    transcribe-check <run>          write work/transcribe-check.md again from source/soniox.json (no Soniox call)
     recheck <run> <MM:SS> [--len S] [--pad S] [--engine soniox|whisper]
                                    recognize a few seconds of the recording again: Soniox without context terms
                                    (env SONIOX_API_KEY) or faster-whisper (local, no key) -> <run>/work/recheck/;
@@ -749,39 +750,16 @@ def _soniox_run(a, run: Path, src: Path):
     return title, langs, req, st, res
 
 
-def cmd_transcribe(a) -> None:
-    """A video URL or an audio file -> the recording in source/, a Soniox transcript with speaker diarization
-    (raw JSON kept in source/), the transcript text ingest takes, a self-check, then ingest.
-    The key comes from the environment variable SONIOX_API_KEY."""
-    import os
-    import shutil
-    import subprocess
-    import time
-    run = Path(a.run)
-    src = run / "source"
-    if a.media.lower().endswith("soniox.json"):  # re-cut the turns from a saved transcript, without calling Soniox
-        raw = json.loads(Path(a.media).read_text(encoding="utf-8"))
-        req, st, res = raw["request"], raw["status"], raw["transcript"]
-        infos = sorted(src.glob("*.info.json"))
-        info = json.loads(infos[-1].read_text(encoding="utf-8")) if infos else {}
-        title = a.title or info.get("title") or run.name
-        langs = req.get("language_hints") or []
-        again = True
-    else:
-        if (src / "manifest.json").exists():
-            raise SystemExit(f"{src} already holds a source; transcribe into a new run folder")
-        title, langs, req, st, res = _soniox_run(a, run, src)
-        again = False
-    toks_ = res.get("tokens") or []
+def write_transcribe_check(run: Path, raw: dict, turns: list[dict], model: str = "") -> None:
+    """work/transcribe-check.md from a saved Soniox result: token text against the words, long silences, short speaker
+    flips, low confidence. 'transcribe' writes it; 'transcribe-check <run>' writes it again from source/soniox.json."""
+    req, st = raw.get("request") or {}, raw.get("status") or {}
+    toks_ = (raw.get("transcript") or {}).get("tokens") or []
     words = soniox_words(toks_)
-    turns = soniox_turns(words, a.turn_words, a.turn_words_max)
+    langs = req.get("language_hints") or []
+    model = model or req.get("model") or ""
     dur = (st.get("audio_duration_ms") or int(words[-1]["end"] * 1000 if words else 0)) / 1000
-    hh, mm, ss = int(dur) // 3600, int(dur) // 60 % 60, int(dur) % 60
-    lines = [title, (f"{hh}시간 " if hh else "") + f"{mm}분 {ss}초", ""]  # the length line ASR apps write
-    for t in turns:
-        lines += [f"{t['label']} {short_time(_sec_hms(t['start']))}", t["text"], ""]
-    tx = src / "transcript-soniox.txt"
-    tx.write_text("\n".join(lines), encoding="utf-8")
+    a = argparse.Namespace(model=model)
     # self-check: token text against the words, long silences, short speaker flips, low confidence
     joined = "".join(t.get("text") or "" for t in toks_).split()
     out = ["# 전사 자기 점검", "", f"Soniox {a.model}, 언어 힌트 {', '.join(langs)}, 길이 {_sec_hms(dur)}", "",
@@ -808,8 +786,56 @@ def cmd_transcribe(a) -> None:
     out += ["", f"## 신뢰도 0.5 미만 낱말 ({len(low)}개)", ""] + [f"- {short_time(_sec_hms(w['start']))} {w['w']}" for w in low[:80]]
     (run / "work").mkdir(parents=True, exist_ok=True)
     (run / "work" / "transcribe-check.md").write_text("\n".join(out) + "\n", encoding="utf-8")
-    print(f"{len(words)} words, {len(per)} speakers, {len(turns)} turns, {len(flips)} short flips, {len(low)} low-confidence words "
-          f"-> {tx.name}, work/transcribe-check.md")
+    print(f"{len(words)} words, {len(per)} speakers, {len(turns)} turns, {len(flips)} short flips, {len(low)} low-confidence words")
+
+
+def cmd_transcribe_check(a) -> None:
+    run = hd.run_dir(a.run)
+    p = run / "source" / "soniox.json"
+    if not p.exists():
+        raise SystemExit(f"{p} is missing: transcribe-check reads a saved Soniox result (a run made from captions has none)")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    words = soniox_words((raw.get("transcript") or {}).get("tokens") or [])
+    write_transcribe_check(run, raw, soniox_turns(words, a.turn_words, a.turn_words_max))
+    print("-> work/transcribe-check.md")
+
+
+def cmd_transcribe(a) -> None:
+    """A video URL or an audio file -> the recording in source/, a Soniox transcript with speaker diarization
+    (raw JSON kept in source/), the transcript text ingest takes, a self-check, then ingest.
+    The key comes from the environment variable SONIOX_API_KEY."""
+    import os
+    import shutil
+    import subprocess
+    import time
+    run = Path(a.run)
+    src = run / "source"
+    if a.media.lower().endswith("soniox.json"):  # re-cut the turns from a saved transcript, without calling Soniox
+        raw = json.loads(Path(a.media).read_text(encoding="utf-8"))
+        req, st, res = raw["request"], raw["status"], raw["transcript"]
+        raw_ = raw
+        infos = sorted(src.glob("*.info.json"))
+        info = json.loads(infos[-1].read_text(encoding="utf-8")) if infos else {}
+        title = a.title or info.get("title") or run.name
+        langs = req.get("language_hints") or []
+        again = True
+    else:
+        if (src / "manifest.json").exists():
+            raise SystemExit(f"{src} already holds a source; transcribe into a new run folder")
+        title, langs, req, st, res = _soniox_run(a, run, src)
+        again = False
+    toks_ = res.get("tokens") or []
+    words = soniox_words(toks_)
+    turns = soniox_turns(words, a.turn_words, a.turn_words_max)
+    dur = (st.get("audio_duration_ms") or int(words[-1]["end"] * 1000 if words else 0)) / 1000
+    hh, mm, ss = int(dur) // 3600, int(dur) // 60 % 60, int(dur) % 60
+    lines = [title, (f"{hh}시간 " if hh else "") + f"{mm}분 {ss}초", ""]  # the length line ASR apps write
+    for t in turns:
+        lines += [f"{t['label']} {short_time(_sec_hms(t['start']))}", t["text"], ""]
+    tx = src / "transcript-soniox.txt"
+    tx.write_text("\n".join(lines), encoding="utf-8")
+    write_transcribe_check(run, raw_ if again else json.loads((src / "soniox.json").read_text(encoding="utf-8")), turns, a.model)
+    print(f"-> {tx.name}, work/transcribe-check.md")
     a.src, a.cuts, a.again = str(tx), None, again
     cmd_ingest(a)
 
@@ -1913,11 +1939,7 @@ def writing_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | N
                 warns.append(f"section {s['num']}: {k} of {len(p)} lines of one post end in a saying verb ('~라고 본다/말한다'): "
                              "write the shared background as exposition and keep the name on the speaker's own claims "
                              f"(work/claims.md lists them): {p[0][:40]}")
-    for nm_full, pid in {x.get("ko"): pid for pid, x in (sp or {}).get("_people", {}).items() if x.get("ko")}.items():
-        forms = {nm_full, nm_full.split()[-1]}
-        k = sum(1 for ln in blines if any(_has_name(ln, f) for f in forms))
-        if blines and k > limit("name_share", 0.12) * len(blines) and k >= 10:
-            warns.append(f"{nm_full} is named in {k} of {len(blines)} body lines: most of them can go (STYLE.md 3)")
+    # no document-wide name ratio: a name belongs where the source sentence is a view (pair_gates 1 and 21)
     # coverage: every turn is in a section src, the prologue src, omit or cut
     covered = set()
     for a in doc["acts"]:
@@ -1976,6 +1998,17 @@ def _groups(nums: list[int]) -> list[tuple[int, int]]:
         else:
             out.append((n, n))
     return out
+
+
+def _follow_up(q: str, before: str) -> bool:
+    """A host question that follows the answer before it (a short probe, or one that picks up the answer's words)
+    does not open a new topic."""
+    words = re.findall(r"[A-Za-z']+|[가-힣]+", q)
+    if len(words) < limit("follow_up_words", 12):
+        return True
+    def anc(t):
+        return {w.lower()[:6] for w in re.findall(r"[A-Za-z]{4,}|[가-힣]{2,}", t)} - {"that", "this", "what", "with", "have", "about", "there"}
+    return len(anc(q) & anc(before)) >= 3
 
 
 def _minutes(nums: list[int], man: dict) -> int:
@@ -2186,14 +2219,18 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
     total = 0
     for a, s in secs:
         lines = [l for p in _paras(s) for l in p]
-        k = sum(_attrib(l, names) for l in lines)
+        # a view line ('X는 ~로 본다') is attribution the claims check asks for; only narration counts here
+        k = sum(_attrib(l, names) and not CUES["page"]["view_verb"].search(l) for l in lines)
         total += k
         if lines and k / len(lines) > limit("attribution_share", 0.3) and k >= limit("attribution_min", 3):
-            warns.append(f"section {s['num']}: {k} of {len(lines)} body lines name who said it; write the content as exposition "
-                         "and name the speaker only for a judgement, prediction or claim that is theirs (STYLE.md 3)")
+            warns.append(f"section {s['num']}: {k} of {len(lines)} body lines narrate who said what ('X는 ~라고 말한다'); write the "
+                         "content as exposition and name the speaker only for a view (STYLE.md 3)")
         for p in _paras(s):
-            if sum(_attrib(l, names) for l in p) >= 2:
-                warns.append(f"section {s['num']}: one post names a speaker twice ('{p[0][:30]}…'); once per post")
+            for nm in {n for n in names}:
+                if sum(1 for l in p if _attrib(l, {nm: names[nm]}) ) >= 2:
+                    warns.append(f"section {s['num']}: one post names {nm} twice ('{p[0][:30]}…'); name once with the view mood, the "
+                                 "post's next view lines carry it")
+                    break
     doc["attributions"] = total
 
     # 2. narration: 'X의 답은', '이 물음은 X가 던진', host line followed by another person's line
@@ -2282,7 +2319,8 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
 
     # 7. section topic: a section built from two or more host questions needs join="<why>"; the act lead covers each section
     for a, s in secs:
-        qs = [n for n in s.get("_src") or [] if n in by and who_in.get(n, set()) <= hosts and who_in.get(n) and "?" in by[n]["text"]]
+        qs = [n for n in s.get("_src") or [] if n in by and who_in.get(n, set()) <= hosts and who_in.get(n) and "?" in by[n]["text"]
+              and not _follow_up(by[n]["text"], by.get(n - 1, {}).get("text", ""))]
         if len(qs) >= 2 and not str(s["attrs"].get("join") or "").strip():
             errs.append(f"section {s['num']}: its src answers {len(qs)} host questions ({', '.join('§' + str(n) for n in qs)}); "
                         "split it or say why they are one topic with join=\"…\"")
@@ -2317,6 +2355,10 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
         warns.append("images/considered.yaml is missing: list the images on the pages you already cite that you did not use, and why")
     elif cp.exists():
         for e in hd.load_yaml_file(cp) or []:
+            if isinstance(e, dict) and "searched" in e:   # the publication search record (FORMAT.md 7), not a candidate
+                if not e.get("searched"):
+                    errs.append("images/considered.yaml: 'searched:' lists where you searched and what you found")
+                continue
             if not isinstance(e, dict) or not str(e.get("why") or "").strip() or not e.get("page"):
                 errs.append(f"images/considered.yaml: each entry needs page, what and why, got {str(e)[:50]}")
 
@@ -3050,14 +3092,6 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     if len(cleft) > limit("cleft_max", 3):
         warns.append(f"{len(cleft)} lines use the template '~라는 것이 X의 판단/예측/주장이다': say the claim with the speaker as the "
                      f"subject ('X는 ~라고 본다') or as a quote, and vary it: {cleft[0][:50]}")
-    for pid, x in (sp.get("_people") or {}).items():
-        forms = [f for f in {x.get("ko") or "", (x.get("ko") or " ").split()[-1]} if f.strip()]
-        for a, s in secs_:
-            for p in _paras(s):
-                k = sum(1 for ln in p if any(_has_name(ln, f) for f in forms))
-                if k > limit("name_per_post", 2):
-                    warns.append(f"section {s['num']}: one post names {x.get('ko')} in {k} lines; once a post is attributed, its "
-                                 f"next lines need no name: {p[0][:40]}")
     for a, s in secs_:
         qs = [" ".join(parse_quote(it)["ko"]) for it in s["items"] if it["type"] == "quote"]
         for p in _paras(s):
@@ -3149,6 +3183,8 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
 
     # 11. the planning files: work/notes.md and work/outline.md exist; the outline names each section with the
     # turns its lead stands on (§N) and each act's figure plan (WRITE.md 1–2)
+    if (run / "source" / "soniox.json").exists() and not (run / "work" / "transcribe-check.md").exists():
+        warns.append("work/transcribe-check.md is missing: run 'md.sh transcribe-check <run>' and read it (WRITE.md 0)")
     for f_, what in (("notes.md", "the reading notes (WRITE.md 1)"), ("outline.md", "the outline (WRITE.md 2)")):
         if not (run / "work" / f_).exists():
             errs.append(f"work/{f_} is missing: write {what} before the manuscript")
@@ -3586,8 +3622,10 @@ def cmd_turns(a) -> None:
         words = text.split()
         tt = toks(text)
         segs = turn_segments(t["n"], tt, sp) if people else [(0, len(tt), sp.get("_labels", {}).get(t["label"], "?"))]
-        unc = " (uncertain)" if t["n"] in sp.get("_uncertain", {}) else ""
+        unc = f" (uncertain: {sp['_uncertain'][t['n']] or 'speaker not settled'})" if t["n"] in sp.get("_uncertain", {}) else ""
         first = people.get(segs[0][2], {}).get("ko", segs[0][2]) if segs else "?"
+        if unc:
+            first = f"{first}?"
         out.append(f"## §{t['n']} {short_time(t['start'])} {first}{unc}  [{t['label']}]")
         if len(segs) > 1:
             # word positions of the segment starts, by token count (close enough to read)
@@ -3793,6 +3831,10 @@ def main() -> None:
     p.add_argument("--turn-words", dest="turn_words", type=int, default=70)
     p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
     p.set_defaults(func=cmd_transcribe)
+    p = sub.add_parser("transcribe-check"); p.add_argument("run")
+    p.add_argument("--turn-words", dest="turn_words", type=int, default=70)
+    p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
+    p.set_defaults(func=cmd_transcribe_check)
     p = sub.add_parser("voice"); p.add_argument("run"); p.add_argument("--audio", help="the recording (default: the audio file in source/)")
     p.set_defaults(func=cmd_voice)
     p = sub.add_parser("recheck"); p.add_argument("run"); p.add_argument("at", help="MM:SS or HH:MM:SS of the word")

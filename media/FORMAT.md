@@ -70,6 +70,9 @@ labels:
 assign:                           # 표시가 '?'인 차례(표시 없는 자막): 차례 범위마다 사람과 근거
   - {turns: "1,4,6-9", speaker: host1, why: 첫 차례의 환영 인사와 질문들}
 # 화자 분리가 한 사람을 두 표시로 나누면 두 표시를 같은 사람에게 잇는다: "Speaker 1": kim, "Speaker 2": kim
+# 한 표시에 두 사람이 섞이면 그 표시는 많이 말한 사람에게 잇고, 다른 사람의 차례는 fixes로 옮긴다.
+# 'voice'의 "목소리가 바뀌는 자리"로 후보를 찾고(짧은 차례는 글만으로 틀리기 쉽다), 확인하지 못한 차례는 uncertain에 둔다.
+# work/turns.md는 uncertain 차례의 이름에 '?'와 까닭을 붙인다.
 fixes:                            # 화자 분리가 틀린 곳: 근거로 보일 수 있는 것만
   - turn: 3                       # 차례 번호
     from: "Thanks for having me"  # 이 말부터(녹취의 낱말 그대로)
@@ -147,7 +150,7 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 
 - **막 머리:** `nav`, `summary`를 쓴다. 그림이 하나도 없는 막(프롤로그 빼고)은 `nofig="<까닭>"`이 있어야 한다(빌드가 막는다). 그림 계획을 막마다 세웠다는 기록이다. 막의 `src`는 쓰지 않는다. 빌드가 막에 든 절의 `src`를 합쳐 만들고, 막 머리와 표지 목차에 녹취 시각과 차례 범위가 보인다. 프롤로그(`00`)는 자기 `src`를 쓴다.
 - **절 머리:** `## 1.2 제목 {src="17-20,34"}`. 모든 절에 `src`가 있어야 한다. 절 머리 위에 녹취 시각이 보인다(떨어진 범위는 범위마다). 막 머리는 쓴 차례의 분 수와 범위를 보인다. 본문이 이름으로 부른 사람은 그 `src` 안에서 말해야 한다.
-- **한 절은 한 주제:** 절의 `src`가 진행자의 질문 둘 이상에 답하면(질문 꼴 차례 둘 이상) 빌드가 막는다. 절을 나누거나, 한 주제인 까닭을 `join="<까닭>"`에 적는다. 까닭은 두 질문이 함께 다루는 개념을 명사로 밝힌다("둘 다 X의 비용을 다룬다"). 묶은 차례가 10분 넘게 떨어져 있으면 `join`이 있어도 경고한다. 막 리드와 `summary`가 그 막의 절을 하나도 가리키지 않으면 경고한다. 진행자의 개회 소개처럼 여러 절이 기대는 차례는 프롤로그나 첫 절의 `src`에 한 번만 넣고, 다른 절은 본문에서 "앞의 소개처럼"으로 가리킨다(범위 표시가 녹취 처음부터로 늘어나지 않게).
+- **한 절은 한 주제:** 절의 `src`가 진행자의 질문 둘 이상에 답하면(질문 꼴 차례 둘 이상) 빌드가 막는다. 앞 대답을 잇는 짧은 추가 질문(`follow_up_words` 12낱말 미만이거나, 앞 차례의 낱말을 셋 넘게 잇는 질문)은 새 질문으로 세지 않는다. 절을 나누거나, 한 주제인 까닭을 `join="<까닭>"`에 적는다. 까닭은 두 질문이 함께 다루는 개념을 명사로 밝힌다("둘 다 X의 비용을 다룬다"). 묶은 차례가 10분 넘게 떨어져 있으면 `join`이 있어도 경고한다. 막 리드와 `summary`가 그 막의 절을 하나도 가리키지 않으면 경고한다. 진행자의 개회 소개처럼 여러 절이 기대는 차례는 프롤로그나 첫 절의 `src`에 한 번만 넣고, 다른 절은 본문에서 "앞의 소개처럼"으로 가리킨다(범위 표시가 녹취 처음부터로 늘어나지 않게).
 - **인용 블록:**
 
   ```
@@ -260,16 +263,16 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
     - `join=`으로 묶으면 → 그 절의 차례가 10분(`join_gap_minutes`) 넘게 떨어졌을 때.
     - `nofig`로 넘기면 → 그림 없는 막이 쓴 녹취 시간의 절반(`nofig_share`)을 넘을 때, `considered.yaml`에 그 막(`act:`)의 후보가 없을 때.
     - 그 밖: `asr.yaml`이 공식 쪽을 고른 결정(`use: official`)인데 그 절 본문에 버린 말이 남음, 공식 녹취록에 없는 인용 원문 낱말, 풀이보다 먼저 쓴 용어표 용어(풀이가 필요 없는 용어는 `define: false`), 저자 넷 이상을 다 적은 논문.
-  - 경고: 말한 사람 표시가 많은 절(본문 줄의 30% 넘게, 세 줄 이상)과 한 포스트에서 두 번, 같은 말 다섯 번, 막 리드가 가리키지 않는 절, 프롤로그와 본문·리드와 인용·다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다, 원문의 "or"를 둘 다 참으로 옮긴 인용, 세게 옮긴 말(`cues.yaml`의 `strength`), 그 절 차례에 없는 숫자, 포인터 해설 없는 그림(`no_pointers` 없이), `matches_claim`에 절 번호 없음, 좁은 도표, 말의 30% 넘게 한 출연자의 인용 없음, 페이지가 홀로 한 줄에 떼어 놓을 조각(약어 마침표, 계승 기호)
+  - 경고: 말한 사람을 중계하는 줄이 많은 절(본문 줄의 30% 넘게, 세 줄 이상, 견해의 동사 `page.view_verb`로 끝나는 줄은 빼고)과 한 포스트에서 같은 사람을 두 번, 같은 말 다섯 번, 막 리드가 가리키지 않는 절, 프롤로그와 본문·리드와 인용·다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다, 원문의 "or"를 둘 다 참으로 옮긴 인용, 세게 옮긴 말(`cues.yaml`의 `strength`), 그 절 차례에 없는 숫자, 포인터 해설 없는 그림(`no_pointers` 없이), `matches_claim`에 절 번호 없음, 좁은 도표, 말의 30% 넘게 한 출연자의 인용 없음, 페이지가 홀로 한 줄에 떼어 놓을 조각(약어 마침표, 계승 기호)
   - 렌더: 아래 30% 넘게 빈 쪽(`blank_page`, 마지막 쪽 빼고)을 경고하고, 40%가 넘으면(`blank_page_fail`) 렌더 검사가 실패한다. 다음 쪽이 막 머리로 시작하면(막은 새 쪽에서 시작할 수 있다) 경고에 그친다. 그림이나 막 머리가 다음 쪽으로 밀린 자리다. 그림을 다음 포스트 뒤로 옮기거나, 폭을 줄이거나, 앞 글을 줄인다.
   - 메커니즘과 바닥: `mechanisms.md`(위 4절), `notes.md`·`outline.md`가 없음(막음), `outline.md`에 절 번호와 §N이 없는 절, 막마다 그림 계획이 없음.
-  - 글을 비트는 게이트의 짝(새로): 한 포스트에서 셋 넘는 줄이 "~라고 본다/말한다"로 끝남(`claim_verb_post`, 문서 전체 비율 대신), 이름을 한 포스트에 세 번 넘게 씀, "~라는 것이 X의 판단이다" 틀이 셋 넘음(`cleft_max`), 앞 문단을 되풀이하는 표(`table_repeat`), 인용과 겹치는 "그래서" 줄, 앞 포스트를 되풀이하는 인용(`quote_repeat`), 이웃 절의 같은 리드 물음, 표지·리드에 든 작성 지침 낱말(`page.guideline`), 한국어로 굳은 말을 피하고 라틴 문자를 고른 용어표 항목, 본문 라틴 문자 몫(`latin_share`).
+  - 글을 비트는 게이트의 짝(새로): 한 포스트에서 셋 넘는 줄이 "~라고 본다/말한다"로 끝남(`claim_verb_post`, 문서 전체 비율 대신), "~라는 것이 X의 판단이다" 틀이 셋 넘음(`cleft_max`), 앞 문단을 되풀이하는 표(`table_repeat`), 인용과 겹치는 "그래서" 줄, 앞 포스트를 되풀이하는 인용(`quote_repeat`), 이웃 절의 같은 리드 물음, 표지·리드에 든 작성 지침 낱말(`page.guideline`), 한국어로 굳은 말을 피하고 라틴 문자를 고른 용어표 항목, 본문 라틴 문자 몫(`latin_share`).
   - 바깥 사실: 녹음이 1년(`since_days`) 넘게 지났는데 `notes.md`에 `since:`가 없음, 계획·예측 줄(`page.plan`)이 있는 절에 그 뒤 사정 note가 없음, 논쟁(`page.controversy`, `speech.*.controversy`)이 있는 절에 출처 둘 있는 note가 없음, 일반 지식으로 댄 장치 고유의 메커니즘, `calc.py`의 예시용 숫자, 근거 없는 `speakers.yaml` 경력(`about`), 한글 이름 표기의 근거(`ko_basis`), 쓰인 그림의 `paper_result`를 쓰지 않은 절.
   - 그림(새로): 가색 영상(`page.false_colour`)인데 색의 뜻을 말하지 않는 캡션(막음), 도표 가장자리에 걸린 글자나 표시, PDF 쪽에 든 원래 그림이 1000 px보다 작음(`raster_px`), 녹취 2분(`figure_minutes`) 넘는 절에 그림도 `section:` 후보도 없음, 한 절에 그림 셋 이상이고 같은 막 다른 절에 없음, `searched:` 없음.
   - 인용(새로): 원문 중간을 건너뛰면 '…'(경고), 건너뛴 말에 유보나 조건이 있으면 막음. 라틴 이름과 숫자 뒤 조사(`glossary.yaml`의 `ko_reading`, 약어는 글자 이름, 숫자는 끝자리로 읽는다).
   - 숫자(새로): 말로 읽은 숫자("a couple", "a dozen", "half"), 이름과 지수 속 숫자(A-380, H2O, 3D, cm³)는 세지 않음, `calc.py`가 산술로 낸 숫자는 확인하지 않음, 둘째 인식기는 그 숫자를 말한 때의 ±6초만 봄, `unverified:`는 경고.
   - 프롤로그의 비교 카드는 media에서 고를 수 있다(lecture에서는 막는다).
-  - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: 한 사람의 이름이 본문 줄의 12%를 넘음(`name_share`), "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장도, 메커니즘을 푸는 줄도, 까닭을 말하는 인용도 없음.
+  - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장도, 메커니즘을 푸는 줄도, 까닭을 말하는 인용도 없음.
 
 ## 9. 말의 신호: `media/cues.yaml`과 `doc/cues.yaml`
 
@@ -281,7 +284,7 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 - `allow`: 번역투·꾸밈 목록(lecture의 금지어)이 비유로 막는 말이 그 주제에서는 글자 그대로의 용어일 때(우주 탐사의 "착륙") run이 `{word, why}`로 더한다. `doc/glossary.yaml`이 한국어 `use`로 정한 꼴도 허용된다. 이 검사는 표지, 출연자 소개, 캡션을 포함한 페이지 전체를 본다.
 - `speech.*.cause`: 까닭을 말하는 표지. `causes.md`의 `§N` 검사가 쓴다. 인용 원문에 이 표지가 있으면 "왜" 리드도 풀린다(인과 문장을 덧붙이지 않아도 된다).
 - `speech.*.controversy`, `page.controversy`: 논쟁을 말하는 표지. `page.plan`: 계획·예측(오래된 녹음의 `since` 검사). `page.false_colour`: 매니페스트의 가색 표시. `page.cleft`: 귀속 틀. `page.guideline`: 작성 지침 낱말. `page.mechanism`: 메커니즘을 푸는 줄("~면 ~진다", "므로")로, "왜" 리드를 푼다.
-- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_post`, `name_per_post`, `cleft_max`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `name_share`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
+- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_post`, `cleft_max`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `follow_up_words`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
 
 run의 `doc/cues.yaml`은 같은 꼴로 쓰고, 목록은 기본 목록에 더해지고 `limits`는 바꿔 끼운다. 그 녹음에서만 쓰는 말버릇이나 번역 쌍은 run에 둔다. 여러 run에서 같은 신호가 필요하면 `media/cues.yaml`로 올리고 주석에 목적을 쓴다.
 

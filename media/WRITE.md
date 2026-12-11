@@ -15,7 +15,7 @@
 
    **한국어 대담:** 말이 한국어면 `--lang ko`로 전사한다(섞여 있으면 `--lang ko,en`). 차례의 3분의 1 넘게 한글이면 빌드가 그 차례에 `cues.yaml`의 `speech.ko` 신호를 쓴다. 인용은 `orig:` 줄 하나로 쓸 수 있다(FORMAT.md 4절). 숫자와 교정의 둘째 인식기는 영상 사이트의 한국어 자동 자막(`--sub-langs ko`)이나 `recheck --engine whisper --lang ko`다. Soniox는 한국어 숫자를 대개 숫자로 적는다. 받아쓰기가 한글로 적은 숫자("삼십", "이천이십")는 빌드가 아직 숫자로 읽지 못하므로, 본문에 옮긴 그 숫자는 `numbers.md`에 직접 적어 확인한다.
 
-   `work/transcribe-check.md`를 열어 짧은 화자 전환과 신뢰도 낮은 낱말을 녹음으로 확인한다. ASR 앱의 텍스트나 자막만 있으면 그것을 들인다. 원천은 ASR 앱의 텍스트(화자 표시와 시각)나 자막(VTT, SRT, 시각 목록)이다. 머리의 계정 줄은 버려지고, 차례 목록이 `source/sections.txt`에 생긴다.
+   받은 run에 `source/soniox.json`은 있는데 `work/transcribe-check.md`가 없으면 `bash media/md.sh transcribe-check runs/m01`로 다시 만든다(Soniox를 부르지 않는다. 빌드도 경고한다). `work/transcribe-check.md`를 열어 짧은 화자 전환과 신뢰도 낮은 낱말을 녹음으로 확인한다. ASR 앱의 텍스트나 자막만 있으면 그것을 들인다. 원천은 ASR 앱의 텍스트(화자 표시와 시각)나 자막(VTT, SRT, 시각 목록)이다. 머리의 계정 줄은 버려지고, 차례 목록이 `source/sections.txt`에 생긴다.
 
    ```
    bash media/md.sh ingest "<녹취.txt 또는 자막.vtt>" runs/m01 [--title "<회차 제목>"]
@@ -69,7 +69,7 @@ STYLE.md 7절의 기준으로 고른다.
 0. **말한 사람의 저작부터 찾는다:** 그림을 고르기 전에 출연자(와 주된 협력자)의 저작 목록을 찾는다(Google Scholar, OSTI, Crossref, arXiv, 기관 저장소; 대담 날짜 뒤의 논문도). 찾은 곳, 검색어, 찾은 논문을 `images/considered.yaml`의 `searched:` 항목에 적는다(없으면 빌드가 경고한다). 그 논문의 핵심 결과는 매니페스트 `paper_result:`에 한 줄로 적고, 대화가 그 결과를 건드리는 절에서 그 결과로 설명한다.
 1. 절마다 "글로 대신할 수 없는 것"이 무엇인지 적는다(실물, 배치 결과, 공식 수치 도표). 없으면 그 절은 표나 카드로 간다.
 2. 찾는다. 본문이 이미 인용하는 자료(그들의 논문, 조직의 공식 블로그) 안의 그림을 먼저 본다. 학술지판과 preprint가 다 있으면 학술지판, 블로그 이미지는 원본 크기 파일을 받는다(STYLE.md 7절의 우선순위). 다음으로 Wikimedia Commons(파일 페이지의 라이선스와 작성자), 보도 자료다. 브라우저 도구가 있으면 페이지의 이미지 목록과 원본 크기를 그것으로 읽는다.
-3. `bash media/md.sh fetch runs/m01 <URL> --from-page <찾은 페이지>`로 받는다(PDF는 `--page N`). 출판사가 막으면(403) 공개본을 찾거나, 브라우저로 받아 `fetch runs/m01 <받은 파일> --url <주소>`로 들인다. 매니페스트에 생긴 항목의 빈 칸을 채운다(FORMAT.md 7절). `shows`에는 이미지에 실제로 보이는 것, `matches_claim`에는 본문 주장과 맞는 범위와 다른 점을 쓴다. 가색(false colour) 영상이면 `what`에 그렇게 쓰고 캡션이 색의 뜻을 말한다(빌드가 막는다). 라이선스는 파일 페이지에서 확인한 것을 그대로 쓴다. 확인하지 못했으면 그렇게 쓰고 `redistribute: unknown`으로 둔다. 이미지 주소가 그림 대신 HTML 페이지를 돌려주면(사진 자료실의 보기 페이지) 그 페이지에서 원본 파일의 직접 주소를 찾아 받는다.
+3. 받기 전에 자료실의 그 항목 페이지(번호, 제목, 설명, 해상도)를 열어 찾던 그림이 맞는지 본다(같은 대상의 흑백판, 다른 영상과 번호를 헷갈리기 쉽다). `bash media/md.sh fetch runs/m01 <URL> --from-page <찾은 페이지>`로 받는다(PDF는 `--page N`). 출판사가 막으면(403) 공개본을 찾거나, 브라우저로 받아 `fetch runs/m01 <받은 파일> --url <주소>`로 들인다. 매니페스트에 생긴 항목의 빈 칸을 채운다(FORMAT.md 7절). `shows`에는 이미지에 실제로 보이는 것, `matches_claim`에는 본문 주장과 맞는 범위와 다른 점을 쓴다. 가색(false colour) 영상이면 `what`에 그렇게 쓰고 캡션이 색의 뜻을 말한다(빌드가 막는다). 라이선스는 파일 페이지에서 확인한 것을 그대로 쓴다. 확인하지 못했으면 그렇게 쓰고 `redistribute: unknown`으로 둔다. 이미지 주소가 그림 대신 HTML 페이지를 돌려주면(사진 자료실의 보기 페이지) 그 페이지에서 원본 파일의 직접 주소를 찾아 받는다.
 4. `bash media/md.sh images runs/m01`을 돌리고 `work/images-N.png`를 모두 연다. 장식 사진, 흐리거나 작은 이미지, 대화가 말하지 않은 내용의 이미지를 거른다. 쓰지 않을 파일은 `images/`에서 빼고 매니페스트에서도 지우고, 본 자리와 까닭은 `images/considered.yaml`에 남긴다.
 5. `doc/figures.yaml`을 쓰고(좌표는 `work/grid/`에서), `crop`과 `sheet`로 `work/sheet-*.png`를 모두 연다. lecture/WRITE.md 3절의 확인 목록(잘린 이름표와 축, 남은 원래 캡션과 쪽 머리, 글자를 가로지르는 상자, 글자를 가리는 배지)을 그대로 본다.
 
