@@ -4,18 +4,26 @@
 
 The lecture tool (lecture/hd.py) does the building, thread packing, text checks, render and PDF.
 This tool imports it unchanged and adds what a slide-less, multi-speaker source needs: an ASR
-transcript ingest (speaker turns), a speaker map, an ASR correction table, verified quotes and
-collected images with provenance. Run it through the wrapper, which brings the Python packages:
+transcript or caption ingest (speaker turns), a speaker map, an ASR correction table, verified quotes,
+collected images with provenance, and writing checks driven by language cues (media/cues.yaml). Run it through the wrapper, which brings the Python packages:
     bash media/md.sh <command> <run-dir> [...]
 
 Commands
-    ingest <transcript.txt> <run>  turns of an ASR transcript ('<speaker label> MM:SS' + lines) -> <run>/source
+    ingest <transcript> <run> [--title T] [--cuts F] [--again] [--turn-words N] [--turn-words-max N]
+                                   turns of an ASR transcript ('<speaker label> MM:SS' + lines) or of captions
+                                   (WebVTT, SRT, time lines; '>>' marks a new speaker; long stretches are cut
+                                   into paragraph turns; --cuts gives the writer's turn starts) -> <run>/source
+    transcribe <run> <url | audio> [--lang en,ko] [--terms T] [--model M]
+                                   the recording (yt-dlp for a URL) -> Soniox speech-to-text with speaker
+                                   diarization (key: env SONIOX_API_KEY) -> speaker turns, self-check, ingest
     turns <run>                    the transcript with resolved speakers and ASR corrections -> <run>/work/turns.md
+    voice <run> [--audio F]        optional: check the speakers given to turns against the recording's voices
+                                   (resemblyzer in a venv of its own, ffmpeg) -> <run>/work/voice.md, cuts-voice.tsv
     images <run>                   check images/manifest.yaml, record sha256 and size, contact sheet and 5% grids
                                    -> <run>/work/images-N.png, <run>/work/grid/
-    fetch <run> <url> [--page N] [--name F] [--from-page URL]
+    fetch <run> <url | file> [--page N] [--name F] [--from-page URL] [--url URL]
                                    download an image (or render a PDF page at 300 dpi) into images/ and append
-                                   a manifest skeleton to fill
+                                   a manifest skeleton to fill; a file saved in a browser needs --url
     crop <run>                     cut the figures in doc/figures.yaml from <run>/images -> <run>/doc/fig/
     sheet <run>                    crops with their numbered boxes -> <run>/work/sheet-N.png
     build <run>                    doc/handout.md -> out/handout.src.html, with every lecture text check and the
@@ -123,15 +131,215 @@ def parse_transcript(text: str) -> tuple[str, list[dict], list[str], str | None]
         t["text"] = " ".join(t.pop("lines"))
     return title, turns, head[1:], duration
 
+CUE_TIME = re.compile(r"^\s*((?:\d{1,2}:)?\d{1,2}:\d\d)(?:[.,]\d+)?\s*-->\s*((?:\d{1,2}:)?\d{1,2}:\d\d)(?:[.,]\d+)?")
+TIME_ONLY = re.compile(r"^\s*((?:\d{1,2}:)?\d{1,2}:\d\d)\s*$")
+TURN_MARK = re.compile(r"(?:^|\s)(?:>>|&gt;&gt;|- (?=[A-Z\[]))\s*")
+NAMED_MARK = re.compile(r"^([A-Z][A-Za-z.'\- ]{1,30}|[가-힣]{2,6}(?: [가-힣]{1,4})?):\s+")
+UNLABELED = "?"
+
+
+def is_captions(text: str) -> bool:
+    """WebVTT, SRT, or a caption listing whose time stamps stand on lines of their own."""
+    head = text.lstrip("\ufeff").lstrip()
+    if head.startswith("WEBVTT") or any(CUE_TIME.match(l) for l in text.splitlines()[:40]):
+        return True
+    lines = [l for l in text.splitlines() if l.strip()]
+    return sum(1 for l in lines[:80] if TIME_ONLY.match(l)) >= 5 and not any(TURN_RE.match(l.strip()) for l in lines[:80])
+
+
+def _tsec(s: str) -> float:
+    p = s.replace(",", ".").split(":")
+    while len(p) < 3:
+        p.insert(0, "0")
+    return int(p[0]) * 3600 + int(p[1]) * 60 + float(p[2])
+
+
+def _sec_hms(x: float) -> str:
+    x = int(x)
+    return f"{x // 3600:02d}:{x // 60 % 60:02d}:{x % 60:02d}"
+
+
+CUE_FULL = re.compile(r"^\s*((?:\d{1,2}:)?\d{1,2}:\d\d(?:[.,]\d+)?)\s*-->\s*((?:\d{1,2}:)?\d{1,2}:\d\d(?:[.,]\d+)?)")
+WORD_TIME = re.compile(r"<((?:\d{1,2}:)?\d{1,2}:\d\d\.\d+)>")
+
+
+def _caption_cues(text: str) -> list[dict]:
+    cues, cur = [], None
+    for raw in text.replace("\r\n", "\n").replace("\ufeff", "").split("\n"):
+        l = raw.strip()
+        m = CUE_FULL.match(l) or TIME_ONLY.match(l)
+        if m:
+            cur = {"start": _tsec(m.group(1)), "end": _tsec(m.group(2)) if m.re is CUE_FULL else None, "lines": []}
+            cues.append(cur)
+            continue
+        if cur is None or not l or l.isdigit() and not cur["lines"] or l.startswith(("NOTE", "STYLE", "Kind:", "Language:")):
+            continue
+        cur["lines"].append(l)
+    for i, c in enumerate(cues):
+        if c["end"] is None:
+            c["end"] = cues[i + 1]["start"] if i + 1 < len(cues) else c["start"] + 2
+    return cues
+
+
+def _clean(l: str) -> str:
+    return html_mod.unescape(re.sub(r"<[^>]+>", "", l)).strip()
+
+
+def caption_words(text: str) -> tuple[list[tuple[float, str]], list[tuple[float, str]]]:
+    """Two readings of the same captions: (word-timed reading, line reading), each a list of (seconds, word).
+    Word-timed: auto captions carry '<00:01:02.345><c> word</c>' tags on the newest line of each cue (the
+    line above it repeats the previous cue); an untimed new line (often a single word) is taken once, at
+    the cue start. Line reading: lines not already shown by the previous cue, their words spread over the
+    cue. The first is used when the captions carry word times; the counts of the two are compared."""
+    cues = _caption_cues(text)
+    timed = any(WORD_TIME.search(l) for c in cues for l in c["lines"])
+    lw, last = [], []
+    for c in cues:
+        new = [l for l in (_clean(x) for x in c["lines"]) if l and l not in last]
+        last = [_clean(x) for x in c["lines"]] or last
+        ws = [w for l in new for w in l.split()]
+        for k, w in enumerate(ws):
+            lw.append((c["start"] + (c["end"] - c["start"]) * k / max(1, len(ws)), w))
+    if not timed:
+        return lw, lw
+    tw, prev = [], ""
+    for c in cues:
+        if not c["lines"]:
+            continue
+        line = c["lines"][-1]
+        clean = _clean(line)
+        if not WORD_TIME.search(line):
+            if clean and clean != prev:
+                tw += [(c["start"], w) for w in clean.split()]
+            prev = clean
+            continue
+        prev = clean
+        head = _clean(line.split("<", 1)[0])
+        tw += [(c["start"], w) for w in head.split()]
+        for ts, w in re.findall(r"<((?:\d{1,2}:)?\d{1,2}:\d\d\.\d+)>(?:<c[^>]*>)?([^<]*)", line):
+            tw += [(_tsec(ts), x) for x in _clean(w).split()]
+    return tw, lw
+
+
+def _norm_w(w: str) -> str:
+    return re.sub(r"[\W_]+", "", w.lower())
+
+
+def read_cuts(path: Path) -> list[tuple[float, list[str], str]]:
+    """Turn starts the writer decided: one line per turn, 'MM:SS<TAB>first words[<TAB>label[<TAB>evidence]]'."""
+    out = []
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        f = [x.strip() for x in re.split(r"\t|\s{2,}", ln.strip())]
+        is_t = [bool(re.match(r"^(?:\d+:)?\d+:\d\d(?:\.\d+)?$", x)) for x in f]
+        if len(f) >= 2 and is_t[0]:
+            out.append((_tsec(f[0]), f[1].split(), f[2] if len(f) > 2 and f[2] else UNLABELED))
+        elif len(f) >= 3 and is_t[1]:  # 'label<TAB>MM:SS<TAB>first words'
+            out.append((_tsec(f[1]), f[2].split(), f[0] or UNLABELED))
+        else:
+            raise SystemExit(f"{path.name}: 'MM:SS<TAB>first words[<TAB>label]' per line, got: {ln[:60]}")
+    return out
+
+
+def paragraphs(ws: list[tuple[float, str]], i: int, j: int, soft: int, hard: int) -> list[tuple[int, int]]:
+    """Cut one speaker's long stretch into turns as ASR apps cut paragraphs: after soft words, at the next pause
+    of 0.8 s or a sentence end; at hard words, at the longest pause among the last 50 words. A piece keeps 25+ words."""
+    def gap(k):
+        return (ws[k + 1][0] - ws[k][0] if k + 1 < len(ws) else 9) + (1.0 if re.search(r"[.?!]$", ws[k][1]) else 0)
+    cuts, a, k = [], i, i
+    while k < j:
+        n = k - a + 1
+        if n >= soft and j - (k + 1) >= 25 and gap(k) >= 0.8:
+            cuts.append((a, k + 1)); a = k + 1
+        elif n >= hard and j - (k + 1) >= 25:
+            best = max(range(max(a + 1, k - 50), k + 1), key=gap)
+            cuts.append((a, best + 1)); a = best + 1; k = a
+            continue
+        k += 1
+    cuts.append((a, j))
+    return [c for c in cuts if c[1] > c[0]]
+
+
+def parse_captions(text: str, title: str, cuts: list | None = None, soft: int = 70, hard: int = 170
+                   ) -> tuple[str, list[dict], list[str], str | None]:
+    """Captions (WebVTT, SRT, or time lines followed by text, as a video site's transcript panel copies) -> turns.
+    A turn starts at a '>>' mark (the caption convention for a change of speaker) or a '- ' at the start of a
+    caption line; a 'NAME:' right after the mark becomes the label. With cuts (the writer's turn starts, see
+    read_cuts) the cuts alone decide the turns. Each speaker's stretch is then cut into paragraphs (soft/hard
+    words). Turns without a label are '?': the writer gives them speakers (speakers.yaml assign)."""
+    tw, lw = caption_words(text)
+    ws = tw
+    nt, nl = (sum(1 for _, w in x if w not in (">>", "-")) for x in (tw, lw))
+    if abs(nt - nl) > max(3, 0.01 * nl):
+        print(f"  warning: the word-timed reading has {nt} words, the line reading {nl}: compare the captions by hand")
+    # marks: '>>' anywhere, '-' as the first word of a caption line (line reading only carries line starts poorly, so
+    # the word stream checks the token itself)
+    starts = []  # (index, label)
+    if cuts:
+        pos = 0
+        for at, first, label in cuts:
+            key = [_norm_w(x) for x in first]
+            hit = next((i for i in range(pos, len(ws)) if ws[i][0] >= at - 8 and [_norm_w(w) for _, w in ws[i:i + len(key)]] == key), None)
+            if hit is None:
+                raise SystemExit(f"cuts: turn start not found near {_sec_hms(at)}: '{' '.join(first)}'")
+            starts.append((hit, label)); pos = hit + 1
+        if starts[0][0] != 0:
+            starts.insert(0, (0, UNLABELED))
+        clean = [(t, w) for t, w in ws]
+    else:
+        clean, i = [], 0
+        for t, w in ws:
+            if w in (">>", "&gt;&gt;", "-") and (w != "-" or not clean or re.search(r"[.?!]$", clean[-1][1])):
+                starts.append((len(clean), None))
+                continue
+            if starts and starts[-1][0] == len(clean) and starts[-1][1] is None and re.match(r"^[A-Z][A-Za-z.'-]{1,20}:$|^[가-힣]{2,6}:$", w):
+                starts[-1] = (len(clean), w[:-1])
+                continue
+            clean.append((t, w))
+        starts = [(k, lab or UNLABELED) for k, lab in starts]
+        if not starts or starts[0][0] != 0:
+            starts.insert(0, (0, UNLABELED))
+        dedup = {}
+        for k, lab in starts:
+            dedup[k] = lab if dedup.get(k, UNLABELED) == UNLABELED else dedup[k]
+        starts = sorted(dedup.items())
+    turns = []
+    for s_i, (k, lab) in enumerate(starts):
+        j = starts[s_i + 1][0] if s_i + 1 < len(starts) else len(clean)
+        for a, b in paragraphs(clean, k, j, soft, hard):
+            turns.append({"label": lab, "start": _sec_hms(clean[a][0]),
+                          "text": " ".join(w for _, w in clean[a:b])})
+    for n, x in enumerate(turns, 1):
+        x["n"] = n
+    cues = _caption_cues(text)
+    duration = _sec_hms(max(c["end"] for c in cues)) if cues else None
+    print(f"  {len(clean)} words ({'word-timed' if tw is not lw else 'line'} reading; the other reading has {nl}), "
+          f"{len(starts)} speaker turns -> {len(turns)} turns of at most ~{hard} words")
+    return title, turns, [], duration
 
 def cmd_ingest(a) -> None:
     src = Path(a.src).resolve()
     run = Path(a.run)
     dst = run / "source"
     if (dst / "manifest.json").exists():
-        raise SystemExit(f"{dst} already holds a source; a run ingests once")
+        if not getattr(a, "again", False):
+            raise SystemExit(f"{dst} already holds a source; a run ingests once (--again before the handout is written)")
+        if (run / "doc" / "handout.md").exists():
+            raise SystemExit("doc/handout.md exists: ingesting again would renumber the turns under it")
+        for f in ("manifest.json", "transcript.txt", "transcript.md", "sections.txt", "words.tsv"):
+            (dst / f).unlink(missing_ok=True)
     dst.mkdir(parents=True, exist_ok=True)
-    title, turns, dropped, duration = parse_transcript(src.read_text(encoding="utf-8"))
+    raw = src.read_text(encoding="utf-8")
+    if is_captions(raw):
+        cuts = read_cuts(Path(a.cuts)) if getattr(a, "cuts", None) else None
+        print(f"{src.name}: captions" + (f", {len(cuts)} turn starts from {Path(a.cuts).name}" if cuts else ""))
+        title, turns, dropped, duration = parse_captions(raw, getattr(a, "title", None) or src.stem, cuts,
+                                                         a.turn_words, a.turn_words_max)
+        tw, _ = caption_words(raw)
+        (dst / "words.tsv").write_text("".join(f"{t:.2f}\t{w}\n" for t, w in tw if w not in (">>", "&gt;&gt;")), encoding="utf-8")
+    else:
+        title, turns, dropped, duration = parse_transcript(raw)
     for i, t in enumerate(turns):
         nxt = turns[i + 1]["start"] if i + 1 < len(turns) else duration
         t["end"] = nxt
@@ -168,7 +376,9 @@ def cmd_ingest(a) -> None:
     sp = run / "doc" / "speakers.yaml"
     if not sp.exists():
         sk = ["# who is who: fill people, map every label, fix the turns diarization got wrong (media/FORMAT.md 2)",
-              "people: []", "labels:"] + [f"  {json.dumps(l, ensure_ascii=False)}: ?" for l in labels] + ["fixes: []", "uncertain: []", ""]
+              "people: []", "labels:"] + [f"  {json.dumps(l, ensure_ascii=False)}: ?" for l in labels if l != UNLABELED] + (
+            ["assign: []   # captions without speaker labels: - {turns: '1-4,9', speaker: <id>, why: <evidence>}"] if UNLABELED in labels else []
+        ) + ["fixes: []", "uncertain: []", ""]
         sp.write_text("\n".join(sk), encoding="utf-8")
     print(f"{src.name}: {len(turns)} turns, {len(labels)} speaker labels -> {dst}")
     if dropped:
@@ -176,6 +386,325 @@ def cmd_ingest(a) -> None:
     if not duration:
         print("  warning: no length in the header; the last turn has no end time")
     print(f"outline: {dst / 'sections.txt'}; next: fill doc/speakers.yaml and doc/asr.yaml, then 'turns'")
+
+
+
+# ================================================================ transcribe: audio -> speaker turns (Soniox)
+
+SONIOX_API = "https://api.soniox.com/v1"
+
+
+def _soniox(method: str, path: str, key: str, body: bytes | None = None, ctype: str | None = None) -> dict:
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(SONIOX_API + path, data=body, method=method,
+                                 headers={"Authorization": f"Bearer {key}", **({"Content-Type": ctype} if ctype else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as x:
+        detail = x.read().decode("utf-8", "replace")[:300]
+        raise SystemExit(f"Soniox {method} {path}: HTTP {x.code} {detail}")
+    return json.loads(raw) if raw else {}
+
+
+def _multipart(field: str, name: str, data: bytes) -> tuple[bytes, str]:
+    import uuid
+    b = uuid.uuid4().hex
+    head = (f"--{b}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n").encode()
+    return head + data + f"\r\n--{b}--\r\n".encode(), f"multipart/form-data; boundary={b}"
+
+
+def soniox_words(tokens: list[dict]) -> list[dict]:
+    """Soniox tokens -> words: a token that starts with a space starts a new word; sub-word pieces join.
+    Each word keeps its first start, last end, the speaker of its first piece and the lowest confidence."""
+    words, space = [], False
+    for t in tokens:
+        txt = t.get("text") or ""
+        if not txt.strip():
+            space = True  # a token of spaces alone: the next token starts a word
+            continue
+        if not words or space or txt[:1].isspace() or (t.get("speaker") and t.get("speaker") != words[-1]["speaker"]):
+            space = False
+            words.append({"w": txt.strip(), "start": t["start_ms"] / 1000, "end": t["end_ms"] / 1000,
+                          "speaker": str(t.get("speaker") or "?"), "conf": t.get("confidence", 1.0)})
+        else:
+            w = words[-1]
+            w["w"] += txt.strip()
+            w["end"] = t["end_ms"] / 1000
+            w["conf"] = min(w["conf"], t.get("confidence", 1.0))
+    return words
+
+
+def soniox_turns(words: list[dict], soft: int, hard: int) -> list[dict]:
+    """Speaker changes start turns; a long stretch of one speaker is cut into paragraph turns (see paragraphs)."""
+    ws = [(w["start"], w["w"]) for w in words]
+    turns, i = [], 0
+    while i < len(words):
+        j = i
+        while j < len(words) and words[j]["speaker"] == words[i]["speaker"]:
+            j += 1
+        for a, b in paragraphs(ws, i, j, soft, hard):
+            turns.append({"label": f"Speaker {words[a]['speaker']}", "start": words[a]["start"], "end": words[b - 1]["end"],
+                          "text": " ".join(w["w"] for w in words[a:b]), "words": b - a})
+        i = j
+    return turns
+
+
+def langs_first(s: str) -> str:
+    return (s.split(",")[0].strip() or "en") + ".*"
+
+
+def _soniox_run(a, run: Path, src: Path):
+    import os
+    import shutil
+    import subprocess
+    import time
+    key = os.environ.get("SONIOX_API_KEY", "").strip()
+    if not key:
+        raise SystemExit("SONIOX_API_KEY is not set: put your Soniox API key in that environment variable (https://console.soniox.com)")
+    src.mkdir(parents=True, exist_ok=True)
+    info = {}
+    if re.match(r"^https?://", a.media):
+        if not shutil.which("ffmpeg"):
+            raise SystemExit("ffmpeg is needed to extract the audio")
+        cmd = ["uvx", "yt-dlp", "--no-progress", "--js-runtimes", "node", "-x", "--audio-format", "mp3", "--audio-quality", "0",
+               "--write-info-json", "--write-auto-subs", "--sub-langs", langs_first(a.lang), "--sub-format", "vtt",
+               "-o", str(src / "%(id)s.%(ext)s"), a.media]  # the captions stay as a second recognizer for numbers
+        print("audio:", " ".join(cmd[:-1]), "<url>")
+        subprocess.run(cmd, check=True)
+        infos = sorted(src.glob("*.info.json"), key=lambda p: p.stat().st_mtime)
+        if infos:
+            info = json.loads(infos[-1].read_text(encoding="utf-8"))
+        audio = next((p for p in sorted(src.glob("*.mp3"), key=lambda p: p.stat().st_mtime, reverse=True)), None)
+        if not audio:
+            raise SystemExit("yt-dlp produced no mp3 in source/")
+    else:
+        audio = Path(a.media)
+        if not audio.exists():
+            raise SystemExit(f"no such audio file: {audio}")
+        if audio.resolve().parent != src.resolve():
+            shutil.copy2(audio, src / audio.name)
+            audio = src / audio.name
+    title = a.title or info.get("title") or audio.stem
+    # context: what the recording is about, the names and terms it will use
+    terms = [t.strip() for t in (a.terms or "").split(",") if t.strip()]
+    for f in (run / "doc" / "glossary.yaml",):
+        if f.exists():
+            terms += [str(e.get("term")) for e in hd.load_yaml_file(f) or [] if isinstance(e, dict) and e.get("term")]
+    general = [{"key": k, "value": str(v)} for k, v in (("title", title), ("channel", info.get("channel") or info.get("uploader"))) if v]
+    ctx = {"general": general, "text": str(info.get("description") or "")[:6000], "terms": sorted(set(terms))[:300]}
+    ctx = {k: v for k, v in ctx.items() if v}
+    langs = [x.strip() for x in a.lang.split(",") if x.strip()]
+    print(f"Soniox: upload {audio.name} ({audio.stat().st_size // 1024} KB)")
+    body, ctype = _multipart("file", audio.name, audio.read_bytes())
+    up = _soniox("POST", "/files", key, body, ctype)
+    req = {"model": a.model, "file_id": up["id"], "language_hints": langs, "enable_speaker_diarization": True,
+           "enable_language_identification": len(langs) > 1, "client_reference_id": run.name[:256]}
+    if ctx:
+        req["context"] = ctx
+    tr = _soniox("POST", "/transcriptions", key, json.dumps(req).encode(), "application/json")
+    tid = tr["id"]
+    t0 = time.time()
+    while True:
+        st = _soniox("GET", f"/transcriptions/{tid}", key)
+        if st.get("status") in ("completed", "error"):
+            break
+        if time.time() - t0 > a.wait * 60:
+            raise SystemExit(f"Soniox: still {st.get('status')} after {a.wait} min; transcription id {tid}")
+        time.sleep(5)
+    if st["status"] == "error":
+        raise SystemExit(f"Soniox: {st.get('error_type')}: {st.get('error_message')}")
+    res = _soniox("GET", f"/transcriptions/{tid}/transcript", key)
+    raw = {"request": req, "status": st, "transcript": res}
+    (src / "soniox.json").write_text(json.dumps(raw, ensure_ascii=False, indent=1), encoding="utf-8")
+    if not a.keep_remote:
+        for path in (f"/transcriptions/{tid}", f"/files/{up['id']}"):
+            try:
+                _soniox("DELETE", path, key)
+            except SystemExit as x:
+                print("warning:", x)
+    return title, langs, req, st, res
+
+
+def cmd_transcribe(a) -> None:
+    """A video URL or an audio file -> the recording in source/, a Soniox transcript with speaker diarization
+    (raw JSON kept in source/), the transcript text ingest takes, a self-check, then ingest.
+    The key comes from the environment variable SONIOX_API_KEY."""
+    import os
+    import shutil
+    import subprocess
+    import time
+    run = Path(a.run)
+    src = run / "source"
+    if a.media.lower().endswith("soniox.json"):  # re-cut the turns from a saved transcript, without calling Soniox
+        raw = json.loads(Path(a.media).read_text(encoding="utf-8"))
+        req, st, res = raw["request"], raw["status"], raw["transcript"]
+        infos = sorted(src.glob("*.info.json"))
+        info = json.loads(infos[-1].read_text(encoding="utf-8")) if infos else {}
+        title = a.title or info.get("title") or run.name
+        langs = req.get("language_hints") or []
+        again = True
+    else:
+        if (src / "manifest.json").exists():
+            raise SystemExit(f"{src} already holds a source; transcribe into a new run folder")
+        title, langs, req, st, res = _soniox_run(a, run, src)
+        again = False
+    toks_ = res.get("tokens") or []
+    words = soniox_words(toks_)
+    turns = soniox_turns(words, a.turn_words, a.turn_words_max)
+    dur = (st.get("audio_duration_ms") or int(words[-1]["end"] * 1000 if words else 0)) / 1000
+    hh, mm, ss = int(dur) // 3600, int(dur) // 60 % 60, int(dur) % 60
+    lines = [title, (f"{hh}시간 " if hh else "") + f"{mm}분 {ss}초", ""]  # the length line ASR apps write
+    for t in turns:
+        lines += [f"{t['label']} {short_time(_sec_hms(t['start']))}", t["text"], ""]
+    tx = src / "transcript-soniox.txt"
+    tx.write_text("\n".join(lines), encoding="utf-8")
+    # self-check: token text against the words, long silences, short speaker flips, low confidence
+    joined = "".join(t.get("text") or "" for t in toks_).split()
+    out = ["# 전사 자기 점검", "", f"Soniox {a.model}, 언어 힌트 {', '.join(langs)}, 길이 {_sec_hms(dur)}", "",
+           f"- 토큰을 이은 낱말 {len(joined)}개, 차례로 옮긴 낱말 {sum(t['words'] for t in turns)}개"
+           + ("" if len(joined) == sum(t['words'] for t in turns) else " (다르다: 토큰 나눔을 확인한다)")]
+    per = {}
+    for w in words:
+        per[w["speaker"]] = per.get(w["speaker"], 0) + 1
+    out.append("- 화자별 낱말: " + ", ".join(f"Speaker {k} {v}" for k, v in sorted(per.items())))
+    gaps = [(words[k]["end"], words[k + 1]["start"]) for k in range(len(words) - 1) if words[k + 1]["start"] - words[k]["end"] >= 5]
+    out += ["", "## 5초 넘게 말이 없는 자리", ""] + ([f"- {short_time(_sec_hms(x))}–{short_time(_sec_hms(y))}" for x, y in gaps] or ["- 없음"])
+    runs_ = []
+    for w in words:
+        if runs_ and runs_[-1]["speaker"] == w["speaker"]:
+            runs_[-1]["end"], runs_[-1]["n"] = w["end"], runs_[-1]["n"] + 1
+            runs_[-1]["text"] += " " + w["w"]
+        else:
+            runs_.append({"speaker": w["speaker"], "start": w["start"], "end": w["end"], "n": 1, "text": w["w"]})
+    flips = [r for k, r in enumerate(runs_) if 0 < k < len(runs_) - 1 and r["end"] - r["start"] < 2.0]
+    out += ["", "## 2초가 안 되는 화자 전환", "",
+            "맞장구일 수도, 화자 분리의 실수일 수도 있다. 녹음을 듣고 틀린 것은 speakers.yaml의 fixes로 고친다.", ""]
+    out += [f"- {short_time(_sec_hms(r['start']))} Speaker {r['speaker']}: {r['text'][:60]}" for r in flips] or ["- 없음"]
+    low = [w for w in words if w["conf"] < 0.5]
+    out += ["", f"## 신뢰도 0.5 미만 낱말 ({len(low)}개)", ""] + [f"- {short_time(_sec_hms(w['start']))} {w['w']}" for w in low[:80]]
+    (run / "work").mkdir(parents=True, exist_ok=True)
+    (run / "work" / "transcribe-check.md").write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"{len(words)} words, {len(per)} speakers, {len(turns)} turns, {len(flips)} short flips, {len(low)} low-confidence words "
+          f"-> {tx.name}, work/transcribe-check.md")
+    a.src, a.cuts, a.again = str(tx), None, again
+    cmd_ingest(a)
+
+
+# ================================================================ sentence ends on the page
+# The lecture tool puts each sentence of a post on its own line, splitting after '.', '?' or '!'. Media notes
+# cite papers and units ('Phys. Rev. X', 'et al.', 'Dr.', '1,000!'), where the mark does not end a sentence.
+
+ABBREV_END = re.compile(r"(?:\b[A-Za-z]{1,4}\.|\d!)$")
+
+
+def sentence_parts(s: str) -> list[str]:
+    """Split a line at sentence ends, but not after a short Latin word with a period (an abbreviation:
+    'Phys.', 'al.', 'Dr.', 'e.g.') or a '!' after a digit (a factorial)."""
+    parts, a = [], 0
+    for m in re.finditer(r"(?<=[.?!])\s+(?=\S)", s):
+        head = s[a:m.start()]
+        if ABBREV_END.search(head):
+            continue
+        parts.append(head)
+        a = m.end()
+    parts.append(s[a:])
+    return parts
+
+
+def _thread_segments(inner: str):
+    segs = []
+    for block in re.split(r"<br>\s*", inner):
+        for line in (l.strip() for l in block.split("\n")):
+            if not line:
+                continue
+            prot, restore = hd._protect_math(line)
+            for part in sentence_parts(prot):
+                part = restore(part)
+                text = re.sub(r"<[^>]+>", "", part).rstrip()
+                segs.append([part, bool(re.search(r"(?:[.?!:\]]|[.?!]\))$", text))])
+        if segs:
+            segs[-1][1] = True  # an authored <br> (before ①, ②, …) stays a hard break
+    return segs
+
+
+hd._thread_segments = _thread_segments
+
+# ================================================================ language cues (media/cues.yaml, doc/cues.yaml)
+
+CUES_FILE = HERE / "cues.yaml"
+CUES: dict = {}
+
+
+def load_cues(run: Path | None = None) -> list[str]:
+    """The pipeline's cue lists merged with the run's doc/cues.yaml (lists appended, limits replaced).
+    Sets CUES and the page regexes the gates use. Returns errors (a pattern that does not compile)."""
+    base = hd.load_yaml_file(CUES_FILE) or {}
+    errs = []
+    extra = {}
+    if run is not None and (run / "doc" / "cues.yaml").exists():
+        extra = hd.load_yaml_file(run / "doc" / "cues.yaml") or {}
+    for top in ("speech", "page"):
+        for k, v in (extra.get(top) or {}).items():
+            if top == "speech":
+                for kk, vv in (v or {}).items():
+                    base.setdefault("speech", {}).setdefault(k, {}).setdefault(kk, []).extend(vv or [])
+            else:
+                base.setdefault("page", {}).setdefault(k, []).extend(v or [])
+    base["strength"] = list(base.get("strength") or []) + list(extra.get("strength") or [])
+    base["limits"] = {**(base.get("limits") or {}), **(extra.get("limits") or {})}
+
+    def comp(pats, flags=0, where=""):
+        pats = [str(p) for p in pats or []]
+        for p in pats:
+            try:
+                re.compile(p)
+            except re.error as x:
+                errs.append(f"cues: {where}: '{p}' is not a valid regular expression ({x})")
+                return re.compile(r"(?!x)x")
+        return re.compile("|".join(f"(?:{p})" for p in pats), flags) if pats else re.compile(r"(?!x)x")
+
+    CUES.clear()
+    CUES["speech"] = {lang: {k: comp(v, re.I, f"speech.{lang}.{k}") for k, v in d.items()} for lang, d in (base.get("speech") or {}).items()}
+    CUES["page"] = {k: comp(v, 0, f"page.{k}") for k, v in (base.get("page") or {}).items()}
+    CUES["strength"] = []
+    for e in base["strength"]:
+        if not isinstance(e, dict) or not e.get("said") or not e.get("strong"):
+            errs.append(f"cues: strength entries are {{said, strong, advice}}: {str(e)[:60]}")
+            continue
+        CUES["strength"].append((comp([e["said"]], re.I, "strength.said"), comp([e["strong"]], 0, "strength.strong"),
+                                 str(e.get("advice") or f"'{e['said']}' is weaker than the Korean word"), bool(e.get("body"))))
+    CUES["limits"] = base["limits"]
+    g = globals()
+    for name, key in (("ASK_RE", "narration"), ("ANSWER_RE", "answer"), ("ATTITUDE_RE", "attitude"),
+                      ("CLAIM_VERB_RE", "claim_verb"), ("NARR2_RE", "narration_noun")):
+        g[name] = CUES["page"].get(key) or re.compile(r"(?!x)x")
+    g["ATTRIB_VERB"] = CUES["page"].get("attrib_verb", re.compile(r"(?!x)x")).pattern
+    return errs
+
+
+def lang_of(text: str) -> str:
+    """'ko' when Hangul makes up a third of the letters, else 'en' (the cue lists of that language)."""
+    letters = re.findall(r"[^\W\d_]", text)
+    if not letters:
+        return "en"
+    ko = sum(1 for c in letters if "\uac00" <= c <= "\ud7a3")
+    return "ko" if ko / len(letters) >= 1 / 3 else "en"
+
+
+def speech_cue(key: str, text: str, lang: str | None = None):
+    """The cue regex of this key for the language of the text (or a regex that never matches)."""
+    lang = lang or lang_of(text)
+    return (CUES.get("speech", {}).get(lang) or CUES.get("speech", {}).get("en") or {}).get(key) or re.compile(r"(?!x)x")
+
+
+def limit(key: str, default: float) -> float:
+    return float((CUES.get("limits") or {}).get(key, default))
+
+
+load_cues()
 
 
 # ================================================================ run files: speakers, ASR table, image manifest
@@ -189,7 +718,7 @@ def toks_pairs(s: str) -> list[tuple[str, str]]:
     s = s.replace("’", "'").replace("‘", "'")
     s = re.sub(r"[-–—/]", " ", s)
     out = []
-    for w in re.findall(r"[A-Za-z0-9']+", s):
+    for w in re.findall(r"[^\W_]+(?:'[^\W_]+)*", s):
         w = w.strip("'")
         if w:
             out.append((NUM_WORDS.get(w.lower(), w.lower()), w))
@@ -263,11 +792,32 @@ def load_speakers(run: Path, man: dict) -> tuple[dict, list[str]]:
         people[pid] = x
     if not any(x.get("role") == "guest" for x in people.values()):
         errs.append("speakers.yaml: no guest among the people")
-    labels = {str(k): str(v) for k, v in (sp.get("labels") or {}).items()}
+    labels = {str(k): str(v) for k, v in (sp.get("labels") or {}).items() if v not in (None, "?", "")}
+    # assign: speakers of turns by number, for captions without speaker labels ('?')
+    sp["_assign"] = {}
+    for e in sp.get("assign") or []:
+        try:
+            nums = hd.parse_src_ranges(str(e.get("turns") or ""))
+        except Exception:
+            nums = []
+        if not nums or e.get("speaker") not in people or not str(e.get("why") or "").strip():
+            errs.append(f"speakers.yaml assign: each entry is {{turns: '3-5,9', speaker: <person id>, why: <evidence>}}: {str(e)[:60]}")
+            continue
+        for n in nums:
+            sp["_assign"][n] = e["speaker"]
+    lab_turns = {}
+    for t in man.get("sections", []):
+        lab_turns.setdefault(t["label"], []).append(t["n"])
     for lab in man.get("labels", {}):
-        if lab not in labels:
+        unc = {u.get("turn") if isinstance(u, dict) else u for u in sp.get("uncertain") or []}
+        left = [n for n in lab_turns.get(lab, []) if n not in sp["_assign"] and n not in unc]
+        if lab not in labels and left:
+            if lab == UNLABELED:
+                errs.append(f"speakers.yaml: {len(left)} turns have no speaker label (captions); give each its speaker in "
+                            f"assign: (first: {_src_text(left[:8])}) or list it as uncertain")
+                continue
             errs.append(f"speakers.yaml: label '{lab}' is not mapped (labels: {{'{lab}': <person id>}})")
-        elif labels[lab] not in people:
+        elif lab in labels and labels[lab] not in people:
             errs.append(f"speakers.yaml: label '{lab}' maps to '{labels[lab]}', not a person id")
     sp["_people"], sp["_labels"] = people, labels
     sp["_fixes"] = []
@@ -302,7 +852,7 @@ def turn_segments(n: int, tt: list[str], sp: dict, errs: list[str] | None = None
     """[(token start, token end, person id)] of turn n: the label's person, except the stretches that
     a fix ('from' phrase up to the 'to' phrase, or to the end of the turn) gives to someone else."""
     man_label = sp.get("_turn_labels", {}).get(n)
-    base = sp["_labels"].get(man_label, "?")
+    base = sp.get("_assign", {}).get(n) or sp["_labels"].get(man_label, "?")
     cuts = []
     for f in sp["_fixes"]:
         if f.get("turn") != n:
@@ -445,12 +995,14 @@ def parse_quote(it: dict) -> dict:
     meta = {}
     ko = []
     for l in (x.strip() for x in it["lines"]):
-        mm = re.match(r"^(en|relay|why):\s*(.*)$", l)
+        mm = re.match(r"^(en|orig|relay|why):\s*(.*)$", l)
         if mm:
             meta.setdefault(mm.group(1), []).append(mm.group(2).strip())
         elif l:
             ko.append(l)
-    en = meta.get("en", [])
+    en = meta.get("en", []) + meta.get("orig", [])  # orig: the words in the spoken language (en: kept for English)
+    if not ko and len(en) == 1 and lang_of(en[0]) == "ko":
+        ko = [en[0]]  # Korean speech: the original is the line shown
     return {"head": m, "arg": it["arg"], "ko": ko, "en": en[0] if len(en) == 1 else None, "n_en": len(en),
             "relay": (meta.get("relay") or [""])[0], "why": (meta.get("why") or [""])[0]}
 
@@ -470,9 +1022,10 @@ def render_quote(it: dict) -> str:
     if q["relay"]:
         name = f"{name}{josa(name, '이', '가')} 옮긴 {q['relay']}의 말"
     name = html_mod.escape(name)
-    return (f'<figure class="pull">\n<blockquote>\n<p>\n{ko}\n</p>\n</blockquote>\n'
-            f'<figcaption><span class="who">{name}</span><span class="when">{html_mod.escape(short_time(hms(t)) if t else "")}</span></figcaption>\n'
-            f'<p class="orig" lang="en">“{en}”</p>\n</figure>')
+    return ((f'<figure class="pull">\n<blockquote>\n<p>\n{ko}\n</p>\n</blockquote>\n'
+            f'<figcaption><span class="who">{name}</span><span class="when">{html_mod.escape(short_time(hms(t)) if t else "")}</span></figcaption>\n')
+            + (f'<p class="orig" lang="{lang_of(q["en"] or "")}">“{en}”</p>\n' if q["en"] and toks(" ".join(q["ko"])) != toks(q["en"]) else "")
+            + '</figure>')
 
 
 def _with_credit(it: dict) -> dict:
@@ -486,7 +1039,8 @@ def _with_credit(it: dict) -> dict:
     lines, done = [], False
     for ln in it["lines"]:
         if not done and ln.strip() and not re.match(r"^\d+\s*\|", ln.strip()):
-            ln = f"{ln.strip()} · 출처: {e['credit']} ({e['license']})"
+            mark = {"no": " · 재배포 불가", "unknown": " · 재배포 미확인"}.get(str(e.get("redistribute")), "")
+            ln = f"{ln.strip()} · 출처: {e['credit']} ({e['license']}){mark}"
             done = True
         lines.append(ln)
     return {**it, "lines": lines}
@@ -538,8 +1092,6 @@ QUOTE_MIN_RATIO = 0.8
 QUOTE_MAX_WORDS = 70
 
 
-RELAY_RE = re.compile(r"\b(?:they|he|she|people|someone|everyone|team|folks)\b(?:\s+\w+){0,4}?\s+"
-                      r"(?:say|says|said|saying|asked|asks|told|tells|were like|was like|like)\b")
 
 
 def _place_src(doc: dict) -> dict:
@@ -574,17 +1126,17 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
         if who not in sp.get("_people", {}):
             errs.append(f"{where}: '{who}' is not a person id in speakers.yaml")
         if not q["ko"] or len(q["ko"]) > 3:
-            errs.append(f"{where}: 1–3 Korean lines (the translated line), then one 'en:' line")
+            errs.append(f"{where}: 1–3 Korean lines (the translated line), then one 'en:' or 'orig:' line")
         if q["n_en"] != 1:
-            errs.append(f"{where}: exactly one 'en:' line with the original words")
+            errs.append(f"{where}: exactly one 'en:' (or 'orig:') line with the original words")
             continue
         if len(q["why"]) < 10:
             errs.append(f"{where}: a 'why:' line (not shown) says why this must be heard in the speaker's own words "
                         "(STYLE.md 3: attitude, judgement or a coined phrase; not a number, a definition or a plain statement)")
         if any(re.search(r"[\"“”]", l) for l in q["ko"]) or re.search(r"[\"“”]", q["en"]):
             errs.append(f"{where}: no quotation marks inside a quote block (the page adds them)")
-        if re.search(r"[가-힣]", q["en"]):
-            errs.append(f"{where}: the en: line holds the original English words")
+        if lang_of(q["en"]) == "ko" and lang_of(" ".join(q["ko"])) != "ko":
+            errs.append(f"{where}: the original line is Korean but the shown lines are not")
         if re.search(r"\d", q["en"]) or re.search(r"\d", " ".join(q["ko"])):
             warns.append(f"{where}: a number in a quote; numbers go in the body, a quote carries an attitude or judgement")
         qt = toks(correct(q["en"], asr))
@@ -622,7 +1174,7 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
         if t["n"] in sp.get("_uncertain", {}):
             errs.append(f"{where}: turn §{t['n']} has an uncertain speaker (speakers.yaml uncertain): do not quote it")
         before = " ".join(tt[max(0, span[0] - 10):span[0]])
-        m_rel = RELAY_RE.search(before)
+        m_rel = speech_cue("relay_other", before).search(before)
         if m_rel and not q["relay"]:
             errs.append(f"{where}: the words follow '{m_rel.group(0)}': the speaker is relaying someone else's words. "
                         "Add 'relay: <whose words>' (the page shows '<speaker>가 옮긴 <whose>의 말') or quote another line")
@@ -728,7 +1280,7 @@ def add_cast(html: str, sp: dict) -> str:
 
 OFFICIAL = Path("source") / "reference" / "official-transcript.md"
 OFF_SPEAKER = re.compile(r"^\**\s*([A-Z][\w.'’-]*(?: [A-Z][\w.'’-]*){0,3})\s*:\**\s*")
-NONVERBAL = re.compile(r"\[(laughs?|laughter|laughing|chuckles?|sighs?|inaudible|crosstalk)\]", re.I)
+NONVERBAL = re.compile(r"[\[(](laughs?|laughter|laughing|chuckles?|sighs?|inaudible|crosstalk|웃음|한숨)[\])]", re.I)
 
 
 def load_official(run: Path, sp: dict) -> dict | None:
@@ -843,7 +1395,7 @@ will with yeah yes you your ii""".split())
 
 
 def _overlaps(x: str, y: str) -> bool:
-    """One phrase holds the other (tokens), so a decision on 'TPU blocks' covers a difference on 'TPU'."""
+    """One phrase holds the other (tokens), so a decision on 'model weights' covers a difference on 'model'."""
     a, b = toks(x), toks(y)
     return bool(a and b) and (_find(a, b) >= 0 or _find(b, a) >= 0)
 
@@ -963,7 +1515,7 @@ def parse_manuscript(text: str) -> dict:
             st = [by[n]["start"] for n in s["_src"] if n in by]
             en = [by[n]["end"] for n in s["_src"] if n in by]
             if st and en and not s["attrs"].get("pg"):
-                s["attrs"]["pg"] = f"녹취 {short_time(min(st))}–{short_time(max(en))}"
+                s["attrs"]["pg"] = "녹취 " + time_ranges(s["_src"], man)
         if a["num"] == "00":
             try:
                 a["_src"] = hd.parse_src_ranges(a["attrs"].get("src"))
@@ -1005,10 +1557,6 @@ hd.parse_manuscript = parse_manuscript
 
 # ================================================================ writing gates (STYLE.md 3)
 
-ASK_RE = re.compile(r"묻자|물었|묻는다|묻고|되묻|질문하자|질문에")
-ANSWER_RE = re.compile(r"답한다|답했|답하자|답하며|대답")
-ATTITUDE_RE = re.compile(r"웃(?:으며|으면서|었|는다|음|어 ?보)|농담|한숨|화를 내며|목소리를 높|머뭇")
-CLAIM_VERB_RE = re.compile(r"(?:라고|다고|이라고)\s(?:본다|말한다|설명한다|덧붙인다)")
 
 
 def _names(sp: dict) -> dict:
@@ -1023,7 +1571,7 @@ def _names(sp: dict) -> dict:
 
 
 def _has_name(ln: str, nm: str) -> bool:
-    """The name as a word: '황' in '소냐 황은' but not in '상황'."""
+    """The name as a word: '황' in '민지 황은' but not in '상황'."""
     return re.search(rf"(?<![가-힣A-Za-z]){re.escape(nm)}(?=[은는이가을를의과와도만에께]|[\s,.)'\"]|$)", ln) is not None
 
 
@@ -1073,9 +1621,11 @@ def writing_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | N
                         if _has_name(ln, nm):
                             ok = ok or any(w and w[0] <= k <= w[1] and who == pid and "laugh" in mk
                                            for k, who, mk in off["marks"] for w in ranges)
+                if not ok and not off and src:
+                    ok = any(NONVERBAL.search(by_turn(man, n)["text"]) for n in src)
                 if not ok:
                     errs.append(f"section {s['num']}: an attitude ('웃으며', '농담', …) needs a non-verbal mark of that person in the official "
-                                f"transcript within the section's src: {ln[:60]}")
+                                f"transcript (or in the captions when there is none) within the section's src: {ln[:60]}")
     # repetition: prologue vs body, act lead vs section leads, section lead vs its quotes, across acts
     pro = [a for a in doc["acts"] if a["num"] == "00"]
     body = [(a["num"], s["num"], ln) for a, s, lines in _sections_lines(doc) for ln in lines]
@@ -1113,9 +1663,16 @@ def writing_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | N
                 if _sim(y, y2) >= 0.62:
                     warns.append(f"{sn2} and {sn} repeat a conclusion: '{y2[:40]}' / '{y[:40]}'; say it once")
         seen.setdefault((an, sn), []).append(y)
-    claims = sum(1 for _, ln in hd._body_lines(doc) if CLAIM_VERB_RE.search(ln))
-    if claims > 15:
-        warns.append(f"{claims} lines end in '~라고 본다/말한다/설명한다': name the speaker once per post and let the next lines carry content")
+    blines = [ln for _, ln in hd._body_lines(doc)]
+    claims = sum(1 for ln in blines if CLAIM_VERB_RE.search(ln.strip()))
+    if blines and claims > limit("claim_verb_share", 0.06) * len(blines) and claims >= 8:
+        warns.append(f"{claims} of {len(blines)} body lines end in a saying or thinking verb ('~라고 본다/말한다/내다본다'): "
+                     "write the content as exposition and name the speaker only for a judgement, prediction or claim")
+    for nm_full, pid in {x.get("ko"): pid for pid, x in (sp or {}).get("_people", {}).items() if x.get("ko")}.items():
+        forms = {nm_full, nm_full.split()[-1]}
+        k = sum(1 for ln in blines if any(_has_name(ln, f) for f in forms))
+        if blines and k > limit("name_share", 0.12) * len(blines) and k >= 10:
+            warns.append(f"{nm_full} is named in {k} of {len(blines)} body lines: most of them can go (STYLE.md 3)")
     # coverage: every turn is in a section src, the prologue src, omit or cut
     covered = set()
     for a in doc["acts"]:
@@ -1157,6 +1714,499 @@ def writing_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | N
     return errs, warns
 
 
+# ================================================================ alpha.3 gates (STYLE.md 3, 6, 7)
+
+def _secs(t: str) -> int:
+    p = [int(x) for x in str(t).split(":")]
+    while len(p) < 3:
+        p.insert(0, 0)
+    return p[0] * 3600 + p[1] * 60 + p[2]
+
+
+def _groups(nums: list[int]) -> list[tuple[int, int]]:
+    out = []
+    for n in sorted(set(nums)):
+        if out and n == out[-1][1] + 1:
+            out[-1] = (out[-1][0], n)
+        else:
+            out.append((n, n))
+    return out
+
+
+def _minutes(nums: list[int], man: dict) -> int:
+    by = {t["n"]: t for t in man.get("sections", [])}
+    sec = sum(max(0, _secs(by[n]["end"]) - _secs(by[n]["start"])) for n in set(nums) if n in by and by[n].get("end"))
+    return max(1, round(sec / 60)) if sec else 0
+
+
+def media_rec_text(secs: list[int], man: dict) -> str:
+    """Act head: the minutes of the turns actually used and their ranges (not first-to-last, which overlaps)."""
+    if not secs:
+        return ""
+    groups = ", ".join(f"§{a}" if a == b else f"§{a}–§{b}" for a, b in _groups(secs))
+    m = _minutes(secs, man)
+    return f"녹취 {m}분 ({groups})" if m else f"녹취 {groups}"
+
+
+hd.rec_text = media_rec_text
+
+
+def time_ranges(nums: list[int], man: dict) -> str:
+    by = {t["n"]: t for t in man.get("sections", [])}
+    out = []
+    for a, b in _groups(nums):
+        if a in by and b in by:
+            out.append(f"{short_time(by[a]['start'])}–{short_time(by[b]['end'])}")
+    return ", ".join(out)
+
+
+
+
+def _attrib(ln: str, names: dict) -> bool:
+    if "에 따르면" in ln and any(_has_name(ln, n) for n in names):
+        return True
+    for n in names:
+        if re.search(rf"(?<![가-힣A-Za-z]){re.escape(n)}(?:은|는|이|가)\s", ln) and re.search(ATTRIB_VERB, ln):
+            return True
+    return False
+
+
+def _paras(node: dict):
+    for it in node["items"]:
+        if it["type"] == "para":
+            lines = [l.strip() for l in it["lines"] if l.strip() and not re.fullmatch(r"\[[^\]]+\]", l.strip())]
+            if lines:
+                yield lines
+
+
+class _Reading(list):
+    name = ""
+
+
+def second_reading(run: Path, man: dict) -> list:
+    """Another recognizer's words with times, to confirm numbers: the captions when the transcript came from a
+    speech-to-text service, or the speech-to-text words when the run was ingested from captions."""
+    src = run / "source"
+    origin = str(man.get("origin") or "")
+    out = _Reading()
+    caps = [p for p in sorted(src.glob("*")) if p.suffix.lower() in (".vtt", ".srt") and p.name != origin]
+    sj = src / "soniox.json"
+    # only a different recognizer counts: captions against a speech-to-text transcript, or the reverse (a text
+    # converted from the same captions would only agree with itself)
+    if caps and "soniox" in origin.lower():
+        tw, _ = caption_words(caps[0].read_text(encoding="utf-8"))
+        out.extend(tw)
+        out.name = "captions"
+    elif sj.exists() and origin.lower().endswith((".vtt", ".srt")):
+        raw = json.loads(sj.read_text(encoding="utf-8"))
+        out.extend((w["start"], w["w"]) for w in soniox_words(raw["transcript"].get("tokens") or []))
+        out.name = "Soniox"
+    return out
+
+
+def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None, run: Path,
+                 figs: dict, imgs: dict) -> tuple[list[str], list[str]]:
+    errs, warns = [], []
+    names = _names(sp)
+    people = sp.get("_people", {})
+    hosts = {pid for pid, x in people.items() if x.get("role") == "host"}
+    by = {t["n"]: t for t in man["sections"]}
+    who_in = {}
+    for t in man["sections"]:
+        who_in[t["n"]] = {w for _, _, w in turn_segments(t["n"], toks(correct(t["text"], asr)), sp)}
+    secs = [(a, s) for a in doc["acts"] for s in a["sections"]]
+
+    # 1. attribution density: name + saying verb, or 'X에 따르면'
+    total = 0
+    for a, s in secs:
+        lines = [l for p in _paras(s) for l in p]
+        k = sum(_attrib(l, names) for l in lines)
+        total += k
+        if lines and k / len(lines) > limit("attribution_share", 0.3) and k >= limit("attribution_min", 3):
+            warns.append(f"section {s['num']}: {k} of {len(lines)} body lines name who said it; write the content as exposition "
+                         "and name the speaker only for a judgement, prediction or claim that is theirs (STYLE.md 3)")
+        for p in _paras(s):
+            if sum(_attrib(l, names) for l in p) >= 2:
+                warns.append(f"section {s['num']}: one post names a speaker twice ('{p[0][:30]}…'); once per post")
+    doc["attributions"] = total
+
+    # 2. narration: 'X의 답은', '이 물음은 X가 던진', host line followed by another person's line
+    body = list(hd._body_lines(doc))
+    for i, (place, ln) in enumerate(body):
+        if NARR2_RE.search(ln) and any(_has_name(ln, n) for n in names):
+            errs.append(f"{place}: the line narrates the conversation (question, answer): {ln[:60]}")
+        if i + 1 < len(body) and body[i + 1][0] == place:
+            nxt = body[i + 1][1]
+            h = [n for n, p in names.items() if p in hosts and _has_name(ln, n)]
+            g = [n for n, p in names.items() if p not in hosts and re.match(rf"{re.escape(n)}(?:은|는|의)\s", nxt)]
+            if h and g and CUES["page"]["host_lead"].search(ln):
+                warns.append(f"{place}: a host line followed by a guest's answer reads as a transcript: '{ln[:30]}…' / '{nxt[:30]}…'")
+
+    # 3. relayed speech in the body: a host turn that relays the guest ('you said …') is the guest's account
+    for a, s in secs:
+        relays = [n for n in s.get("_src") or [] if who_in.get(n, set()) & hosts
+                  and speech_cue("relay_listener", by[n]["text"]).search(by[n]["text"])]
+        if not relays:
+            continue
+        for ln in [l for p in _paras(s) for l in p]:
+            for n, pid in names.items():
+                if pid in hosts and re.search(rf"(?<![가-힣]){re.escape(n)}(?:은|는|이|가)\s", ln) and not CUES["page"]["relayed"].search(ln):
+                    errs.append(f"section {s['num']}: §{relays[0]} relays the guest's words ('you said …'); the body makes {n} "
+                                f"the source: write it as the guest's account ('~라고 했다고 전한다'): {ln[:50]}")
+                    break
+
+    # 4. hedges: every hedge in a used guest turn gets a use: slot (work/hedges.md)
+    used = set()
+    for a in doc["acts"]:
+        used |= set(a.get("_src") or [])
+    p = run / "work" / "hedges.md"
+    keep = {}
+    if p.exists():
+        cur = None
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- \[§(\d+)[^\]]*\] (.+)$", ln)
+            if m:
+                cur = m.group(2).strip()
+            elif cur and ln.strip().startswith("use:"):
+                keep[cur] = ln.strip()[4:].strip()
+                cur = None
+    out = ["# 말하는 사람의 유보", "",
+           "빌드가 다시 쓴다. 본문이 쓰는 차례에서 출연자가 단 유보다. 각 줄의 use: 뒤에 그 유보를 살린 자리(예: 'kept 3.2: ~로 추산한다')나",
+           "'not used: <그 말을 본문에 쓰지 않음>', 'filler: <말버릇>'을 적는다. 빈 칸이면 빌드가 실패한다. 적어 둔 use:는 다음 빌드에도 남는다.", ""]
+    for n in sorted(used):
+        t = by.get(n)
+        if not t or not (who_in.get(n, set()) - hosts):
+            continue
+        txt = correct(t["text"], asr)
+        for m in speech_cue("hedge", txt).finditer(txt):
+            ctx = txt[max(0, m.start() - 40):m.end() + 50].replace("\n", " ").strip()
+            key = f"({m.group(0)}) …{ctx}…"
+            u = keep.get(key, "")
+            out += [f"- [§{n} {short_time(t['start'])}] {key}", f"  use: {u}"]
+            if not u:
+                errs.append(f"§{n}: hedge '{m.group(0)}' has no use: slot in work/hedges.md (kept where, or why not used)")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+    # 5. translation strength and 'or': quotes against their en line, body lines against their section's turns
+    for place, it in _quote_items(doc):
+        q = parse_quote(it)
+        ko = " ".join(q["ko"])
+        if speech_cue("either", q["en"]).search(q["en"]) and not CUES["page"]["either"].search(ko):
+            warns.append(f"quote '{q['arg']}': the original gives alternatives ('or') but the Korean joins both as true; use '-거나'")
+        for en_re, ko_re, why, _ in CUES["strength"]:
+            if en_re.search(q["en"]) and ko_re.search(ko):
+                warns.append(f"quote '{q['arg']}': {why}")
+    for a, s in secs:
+        src_txt = " ".join(by[n]["text"] for n in s.get("_src") or [] if n in by)
+        for ln in [l for p in _paras(s) for l in p]:
+            for en_re, ko_re, why, body_too in CUES["strength"]:
+                if body_too and en_re.search(src_txt) and ko_re.search(ln) and not CUES["page"]["soft"].search(ln):
+                    warns.append(f"section {s['num']}: {why}: {ln[:50]}")
+
+    # 6. repetition: a lead and the first body line of the same section; one statement made five times
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            lead = (node.get("lead") or {}).get("lines", [])
+            first = next(_paras(node), [])
+            for x in lead:
+                for y in first[:3]:
+                    if _sim(x, y) >= limit("lead_repeat", 0.55):
+                        errs.append(f"{node['num']}: the first post repeats the lead ('{y[:40]}'); start where the lead stops")
+    flat = [(pl, ln) for pl, ln in body if len(ln) >= 20]
+    seen_warn = set()
+    for i, (pl, ln) in enumerate(flat):
+        like = [pl2 for j, (pl2, ln2) in enumerate(flat) if j != i and _sim(ln, ln2) >= 0.5]
+        if len(like) + 1 >= limit("statement_repeat", 5) and ln[:20] not in seen_warn:
+            seen_warn.add(ln[:20])
+            warns.append(f"one statement appears {len(like) + 1} times ({', '.join(sorted(set([pl] + like)))}): '{ln[:40]}'; say it once")
+
+    # 7. section topic: a section built from two or more host questions needs join="<why>"; the act lead covers each section
+    for a, s in secs:
+        qs = [n for n in s.get("_src") or [] if n in by and who_in.get(n, set()) <= hosts and who_in.get(n) and "?" in by[n]["text"]]
+        if len(qs) >= 2 and not str(s["attrs"].get("join") or "").strip():
+            errs.append(f"section {s['num']}: its src answers {len(qs)} host questions ({', '.join('§' + str(n) for n in qs)}); "
+                        "split it or say why they are one topic with join=\"…\"")
+    for a in doc["acts"]:
+        if a["num"] == "00" or not a.get("lead"):
+            continue
+        lead_txt = " ".join([a["lead"]["q"]] + a["lead"]["lines"] + [str(a["attrs"].get("summary") or "")])
+        for s in a["sections"]:
+            words = [w for w in re.findall(r"[가-힣]{2,}|[A-Za-z][A-Za-z-]{2,}", s["title"]) if len(w) >= 2]
+            if words and not any(w[:2] in lead_txt for w in words):
+                warns.append(f"act {a['num']}: the act lead and summary do not mention section {s['num']} '{s['title']}'")
+
+    # 8. images: decorative figures, matches_claim pointing at a section, the considered list
+    used_in = {}
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            for it in node["items"]:
+                if it["type"] == "figure":
+                    used_in[it["arg"]] = node["num"]
+                    f = figs.get(it["arg"]) or {}
+                    e = imgs.get(f.get("image")) or {}
+                    pointers = [l for l in it["lines"] if re.match(r"^\d+\s*\|", l.strip())]
+                    if not pointers and not str(e.get("no_pointers") or "").strip():
+                        warns.append(f"figure {it['arg']}: no pointer notes; a figure the text does not read is decoration "
+                                     "(add pointers, or say in the manifest 'no_pointers: <what the text uses it for>')")
+                    if node["num"] not in str(e.get("matches_claim") or "") and node["num"] != "00":
+                        warns.append(f"figure {it['arg']}: matches_claim does not name the section it supports ({node['num']})")
+                    if f.get("kind") == "chart" and float(f.get("width") or 100) < limit("chart_width", 60):
+                        warns.append(f"figure {it['arg']} (chart): width {f.get('width')}% prints the axis text small; give it {limit('chart_width', 60):.0f}% or more")
+    cp = run / "images" / "considered.yaml"
+    if imgs and not cp.exists():
+        warns.append("images/considered.yaml is missing: list the images on the pages you already cite that you did not use, and why")
+    elif cp.exists():
+        for e in hd.load_yaml_file(cp) or []:
+            if not isinstance(e, dict) or not str(e.get("why") or "").strip() or not e.get("page"):
+                errs.append(f"images/considered.yaml: each entry needs page, what and why, got {str(e)[:50]}")
+
+    # fragments: a line the page would cut at a period that ends no sentence
+    for place, ln in body:
+        for part in sentence_parts(ln)[1:]:
+            if len(re.sub(r"[^가-힣A-Za-z0-9]", "", part)) <= 3:
+                warns.append(f"{place}: the page would put '{part}' on a line of its own; reword: {ln[:50]}")
+
+    # 9. quote balance: a guest who spoke 30% of the words has at least one quote of their own
+    words = {}
+    for t in man["sections"]:
+        tt = toks(correct(t["text"], asr))
+        for i, j, w in turn_segments(t["n"], tt, sp):
+            words[w] = words.get(w, 0) + (j - i)
+    allw = sum(words.values()) or 1
+    own = {}
+    for place, it in _quote_items(doc):
+        q = parse_quote(it)
+        if q["head"] and not q["relay"]:
+            own[q["head"].group("who")] = own.get(q["head"].group("who"), 0) + 1
+    for pid, x in people.items():
+        if x.get("role") == "guest" and words.get(pid, 0) / allw >= limit("quote_share", 0.3) and not own.get(pid):
+            warns.append(f"{x.get('ko')} spoke {words[pid] / allw:.0%} of the words but has no quote of their own")
+
+    # 10. calc.py: every assert has a source comment in its block
+    cpth = run / "doc" / "calc.py"
+    if cpth.exists():
+        block_src = False
+        for i, ln in enumerate(cpth.read_text(encoding="utf-8").splitlines(), 1):
+            if not ln.strip():
+                block_src = False
+                continue
+            if "source:" in ln:
+                block_src = True
+            if ln.strip().startswith("assert") and not block_src:
+                errs.append(f"doc/calc.py:{i}: an assert without a 'source:' comment in its block (paper, URL, §N, or 'arithmetic')")
+
+    # 11. numbers in a post attributed to someone must be in that section's turns (or the post is not theirs)
+    for a, s in secs:
+        src_txt = " ".join(correct(by[n]["text"], asr) for n in s.get("_src") or [] if n in by)
+        src_digits = set(re.findall(r"\d+", src_txt.replace(",", "")))
+        for p in _paras(s):
+            if not any(_attrib(l, names) for l in p):
+                continue
+            for l in p:
+                for d in re.findall(r"\d[\d,]*(?![\d,]*\s?[만억조])", l):
+                    d2 = d.replace(",", "")
+                    if len(d2) >= 2 and d2 not in src_digits and not re.match(r"(19|20)\d\d$", d2):
+                        warns.append(f"section {s['num']}: '{d}' sits in a post attributed to a speaker but is not in the section's "
+                                     f"turns; move it to its own post with a note: {l[:40]}")
+
+    # 13. ASR corrections whose only evidence is the context ('ref: context: …'): each place they change in a
+    # used turn is listed in work/asr-review.md with a 'heard:' slot (what the recording says there)
+    ctx = [e for e in asr if not e.get("_decision") and (re.match(r"(?i)\s*(?:context|문맥)", str(e.get("ref") or ""))
+                                                       or e.get("check") is False and not re.search(r"(?i)official|공식", str(e.get("ref") or "")))]
+    rp = run / "work" / "asr-review.md"
+    if ctx:
+        at_start = {t["start"]: t["n"] for t in man["sections"]}
+        qtext = {}
+        for _, it in _quote_items(doc):
+            n_ = at_start.get(it.get("_time"))
+            qtext[n_] = qtext.get(n_, "") + " " + (parse_quote(it)["en"] or "").lower()
+        heard = {}
+        if rp.exists():
+            cur = None
+            for ln in rp.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"^- \[§\d+[^\]]*\] (.+)$", ln)
+                if m:
+                    cur = m.group(1).strip()
+                elif cur and ln.strip().startswith("heard:"):
+                    heard[cur] = ln.strip()[6:].strip()
+                    cur = None
+        out = ["# 문맥만으로 고친 ASR", "",
+               "빌드가 다시 쓴다. asr.yaml에서 문맥으로만 정한 교정(check: false, 또는 ref가 'context'로 시작)이 본문이 쓰는 차례에서 바꾼 자리다.",
+               "녹음의 그 시각을 듣고 heard: 뒤에 들린 말을 적는다(예: 'heard: code', 'heard: unclear, kept as ASR'). 인용 차례의 칸이 비면 빌드가 실패한다.", ""]
+        empty = 0
+        for n in sorted(used):
+            t = by.get(n)
+            if not t:
+                continue
+            for e in ctx:
+                for m in e["_re"].finditer(t["text"]):
+                    snip = t["text"][max(0, m.start() - 30):m.end() + 30].replace("\n", " ")
+                    key = f"'{m.group(0)}' -> '{e['_re'].sub(str(e['fix']), m.group(0))}' …{snip}…"
+                    h = heard.get(key, "")
+                    out += [f"- [§{n} {short_time(t['start'])}] {key}", f"  heard: {h}"]
+                    if not h:
+                        if str(e["fix"]).lower() in qtext.get(n, ""):
+                            errs.append(f"§{n} (quoted): the context-only ASR fix '{m.group(0)}' -> '{e['fix']}' has no heard: slot in work/asr-review.md")
+                        else:
+                            empty += 1
+        rp.write_text("\n".join(out) + "\n", encoding="utf-8")
+        if empty:
+            warns.append(f"work/asr-review.md: {empty} context-only ASR fixes in used turns not yet checked by ear (heard:)")
+
+    # 14. numbers heard by one recognizer only: with no official transcript, every number in the body or a quote that
+    # comes from the section's turns needs a confirmation (a second recognizer, the speaker's paper, the audio)
+    if off is None:
+        other = second_reading(run, man)
+        np_ = run / "work" / "numbers.md"
+        conf = {}
+        if np_.exists():
+            cur = None
+            for ln in np_.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"^- \[[^\]]+\] (.+)$", ln)
+                if m:
+                    cur = m.group(1).strip()
+                elif cur and ln.strip().startswith("confirmed:"):
+                    v = ln.strip()[10:].strip()
+                    if not v.startswith("auto:"):  # the build's own finding is made again each time
+                        conf[cur] = v
+                    cur = None
+        out = ["# 한 인식기만 들은 숫자", "",
+               "빌드가 다시 쓴다. 공식 녹취록이 없을 때, 본문과 인용에 쓴 숫자 가운데 그 절의 차례에서 온 것이다.",
+               "자동 받아쓰기는 숫자, 단위, 연도를 잘못 듣는다. confirmed: 뒤에 확인한 근거를 적는다:",
+               "'paper: <출처>', 'audio MM:SS: <들린 말>', 'second recognizer: …'. 다른 받아쓰기(자막과 Soniox)가 같은 수를 들었으면 빌드가 'auto:'로 채운다.",
+               "계산(calc.py)의 결과가 말한 사람의 정성적 표현과 어긋나면 그 숫자부터 다시 듣는다. 빈 칸이면 빌드가 실패한다.", ""]
+        seen_k = set()
+        for a_, s in secs:
+            src = [n for n in s.get("_src") or [] if n in by]
+            spoken = {}
+            for n in src:
+                for d in re.findall(r"\d+(?:[.,]\d+)*", correct(by[n]["text"], asr)):
+                    spoken.setdefault(d.replace(",", ""), []).append(n)
+            lines = [l for p in _paras(s) for l in p] + [parse_quote(it)["en"] or "" for it in s["items"] if it["type"] == "quote"]
+            for l in lines:
+                clean = re.sub(r"\d+(?:\.\d+)*절|§\d+|\(\d+(?:\.\d+)?절\)", " ", l)
+                for d in re.findall(r"\d+(?:[.,]\d+)*", clean):
+                    d2 = d.replace(",", "")
+                    if d2 not in spoken or (len(d2) == 1 and not re.search(re.escape(d) + r"\s?(?:[A-Za-z%°μ]|배|년|개|명|분|초|도|만|억)", clean)):
+                        continue
+                    n = spoken[d2][0]
+                    key = f"{s['num']} '{d}' (§{n} {short_time(by[n]['start'])}): {l.strip()[:60]}"
+                    if key in seen_k:
+                        continue
+                    seen_k.add(key)
+                    c = conf.get(key, "")
+                    if not c and other:
+                        t0 = _secs(by[n]["start"])
+                        t1 = _secs(by[n + 1]["start"]) if (n + 1) in by else t0 + 120
+                        near = " ".join(w for t, w in other if t0 - 5 <= t <= t1 + 5)
+                        if re.search(rf"(?<![\d.,]){re.escape(d2)}(?![\d])", near.replace(",", "")):
+                            c = f"auto: second recognizer ({other.name}) also has {d2}"
+                    out += [f"- [{s['num']}] {key}", f"  confirmed: {c}"]
+                    if not c:
+                        errs.append(f"section {s['num']}: the number '{d}' rests on one recognizer (§{n}); confirm it in work/numbers.md")
+        np_.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+    # 15. a 'why' lead needs a cause with a source in that section (work/causes.md)
+    cpath = run / "work" / "causes.md"
+    cause_secs = set()
+    if cpath.exists():
+        cur = None
+        for ln in cpath.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- \[([^\]]+)\]", ln)
+            if m:
+                cur = m.group(1)
+            elif cur and ln.strip().startswith("source:") and ln.strip()[7:].strip():
+                cause_secs.add(cur.split()[0])
+    for a_, s in secs:
+        q = (s.get("lead") or {}).get("q", "")
+        if re.search(r"왜|까닭|어째서|무엇 때문", q) and s["num"] not in cause_secs:
+            warns.append(f"section {s['num']}: the lead asks why ('{q[:30]}') but the section states no cause with a source; "
+                         "explain the mechanism (general knowledge is a source) or ask a different question")
+
+    # 16. quotes: the why line says what kind of words they are; reactions are the weakest kind
+    kinds = []
+    for place, it in _quote_items(doc):
+        w = parse_quote(it)["why"]
+        m = re.match(r"^(틀|판단|예측|태도|경험|반응)\s*:", w)
+        if not m:
+            errs.append(f"quote '{it['arg']}': start the why: line with its kind, '틀:' (a framing, name, definition or image the "
+                        "speaker made), '판단:', '예측:', '태도:', '경험:' or '반응:' (STYLE.md 3)")
+        else:
+            kinds.append(m.group(1))
+    if kinds and kinds.count("반응") * 3 > len(kinds):
+        warns.append(f"{kinds.count('반응')} of {len(kinds)} quotes are reactions; prefer the speaker's own framings and judgements")
+
+    # 17. a figure plan per act: an act with no figure says why (nofig="…")
+    for a_ in doc["acts"]:
+        if a_["num"] == "00":
+            continue
+        has = any(it["type"] == "figure" for node in [a_] + a_["sections"] for it in node["items"])
+        if not has and not str(a_["attrs"].get("nofig") or "").strip():
+            errs.append(f"act {a_['num']}: no figure; find one (the speaker's papers and talks, photos of the thing discussed) "
+                        "or say why none fits with nofig=\"…\"")
+
+    # 12. glossary: a Korean 'use' form makes the original word an error outside parentheses
+    gp = run / "doc" / "glossary.yaml"
+    if gp.exists():
+        gl = [e for e in hd.load_yaml_file(gp) or [] if isinstance(e, dict)]
+        for e in gl:
+            use, term = str(e.get("use") or ""), str(e.get("term") or "")
+            longer = [str(x.get("term")) for x in gl if str(x.get("term") or "") != term and term.lower() in str(x.get("term") or "").lower()]
+            if re.search(r"[가-힣]", use) and re.fullmatch(r"[A-Za-z][A-Za-z -]+", term):
+                for place, ln in body:
+                    spans = [(x.start(), x.end()) for lt in longer for x in re.finditer(re.escape(lt), ln, re.I)]
+                    for m in re.finditer(rf"(?<![A-Za-z(-]){re.escape(term)}(?![A-Za-z-])", ln, re.I):
+                        if any(a <= m.start() and m.end() <= b for a, b in spans):
+                            continue  # part of a longer glossary term (a device or method name)
+                        pre = ln[:m.start()]
+                        if pre.count("(") > pre.count(")") or pre.count("$") % 2 == 1:
+                            continue  # the original in parentheses or inside a formula
+                        errs.append(f"glossary: '{m.group(0)}' in {place}; this handout writes '{use}' (the original only in parentheses)")
+    return errs, warns
+
+
+def blank_pages(run: Path) -> list[str]:
+    """Pages whose text ends early (more than 30% of the text area blank), except the last."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return []
+    pages = sorted((run / "out" / "pages").glob("p*.png"))
+    out = []
+    for k, pth in enumerate(pages[:-1], 1):
+        im = Image.open(pth).convert("L")
+        w, hgt = im.size
+        top, bot = int(hgt * 0.04), int(hgt * 0.93)
+        px = im.load()
+        last = top
+        for y in range(top, bot, 2):
+            if any(px[x, y] < 200 for x in range(int(w * 0.06), int(w * 0.94), 3)):
+                last = y
+        blank = (bot - last) / (bot - top)
+        if blank > limit("blank_page", 0.3):
+            out.append((k, blank, f"PDF page {k}: the bottom {blank:.0%} is blank (a figure card or an act head pushed to the next "
+                                  "page): move the figure after the next post, narrow it, or shorten or reorder the text above"))
+    return out
+
+
+def cmd_render(a) -> None:
+    hd.cmd_render(a)
+    run = hd.run_dir(a.run)
+    fails = []
+    for k, blank, w in blank_pages(run):
+        if blank > limit("blank_page_fail", 0.4):
+            fails.append(w)
+            print("error: " + w)
+        else:
+            print("warning: " + w)
+    rj = run / "out" / "render.json"
+    if rj.exists():  # a half-empty page fails the render gate that check reads
+        r = json.loads(rj.read_text(encoding="utf-8"))
+        r["errors"] = [e for e in r.get("errors", []) if "is blank" not in e] + fails
+        rj.write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def by_turn(man: dict, n: int) -> dict:
     return man["sections"][n - 1]
 
@@ -1195,10 +2245,8 @@ def roadmap_times(html: str, doc: dict, man: dict) -> str:
     by = {t["n"]: t for t in man["sections"]}
     texts = []
     for a in doc["acts"]:
-        src = a.get("_src") or []
-        st = [by[n]["start"] for n in src if n in by]
-        en = [by[n]["end"] for n in src if n in by]
-        texts.append(f"{short_time(min(st))}–{short_time(max(en))}" if st and en else "")
+        m = _minutes(a.get("_src") or [], man)
+        texts.append(f"녹취 {m}분" if m else "")
     it = iter(texts)
     return re.sub(r'<span class="rm-p"></span>', lambda m: f'<span class="rm-p">{html_mod.escape(next(it, ""))}</span>', html)
 
@@ -1217,6 +2265,7 @@ def build(run: Path):
     man = hd.manifest(run)
     if man.get("kind") != "media":
         raise SystemExit("this run was not ingested by the media tool (source/manifest.json)")
+    cue_errs = load_cues(run)
     sp, sp_errs = load_speakers(run, man)
     sp["_turn_labels"] = {t["n"]: t["label"] for t in man["sections"]}
     asr, asr_errs = load_asr(run)
@@ -1228,7 +2277,7 @@ def build(run: Path):
     if off:
         align_official(man, asr, off)
     html, errs, warns, doc = _lecture_build(run)
-    errs = list(errs) + [f"[speakers] {e}" for e in sp_errs] + [f"[asr] {e}" for e in asr_errs] + [f"[images] {e}" for e in img_errs]
+    errs = list(errs) + [f"[speakers] {e}" for e in sp_errs] + [f"[asr] {e}" for e in asr_errs] + [f"[images] {e}" for e in img_errs] + cue_errs
     warns = list(warns) + img_warns
     if sp.get("_people"):
         fx = []
@@ -1252,6 +2301,9 @@ def build(run: Path):
         we, ww = writing_gates(doc, man, sp, asr, off, run)
         errs += [f"[text] {e}" for e in we]
         warns += ww
+        pe, pw = polish_gates(doc, man, sp, asr, off, run, _CTX["figs"], imgs)
+        errs += [f"[text] {e}" for e in pe]
+        warns += pw
         if off:
             oe, ow = official_reports(run, man, asr, off, doc)
             errs += [f"[official] {e}" for e in oe]
@@ -1270,6 +2322,146 @@ def build(run: Path):
 
 
 hd.build = build
+
+
+def _voice_python() -> Path:
+    """A venv for the voice check, made once: resemblyzer without its declared 'webrtcvad' (which needs a C
+    compiler on some systems), with the prebuilt 'webrtcvad-wheels' that provides the same module.
+    MEDIA_VOICE_VENV names the folder (default: a cache folder in the home directory)."""
+    import os
+    import subprocess
+    d = Path(os.environ.get("MEDIA_VOICE_VENV") or Path.home() / ".cache" / "handout-pipeline" / "voice-venv")
+    py = d / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not py.exists():
+        print(f"setting up the voice check in {d} (once; downloads torch for the CPU)")
+        subprocess.run(["uv", "venv", "--quiet", "--python", "3.12", str(d)], check=True)
+        subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(py), "--no-deps", "resemblyzer"], check=True)
+        subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(py), "torch", "librosa", "soundfile", "numpy",
+                        "scipy", "typing_extensions", "webrtcvad-wheels"], check=True)
+    return py
+
+
+def _voice_python() -> Path:
+    """A venv for the voice check, made once: resemblyzer without its declared 'webrtcvad' (which needs a C
+    compiler on some systems), with the prebuilt 'webrtcvad-wheels' that provides the same module.
+    MEDIA_VOICE_VENV names the folder (default: a cache folder in the home directory)."""
+    import os
+    import subprocess
+    d = Path(os.environ.get("MEDIA_VOICE_VENV") or Path.home() / ".cache" / "handout-pipeline" / "voice-venv")
+    py = d / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not py.exists():
+        print(f"setting up the voice check in {d} (once; downloads torch for the CPU)")
+        subprocess.run(["uv", "venv", "--quiet", "--python", "3.12", str(d)], check=True)
+        subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(py), "--no-deps", "resemblyzer"], check=True)
+        subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(py), "torch", "librosa", "soundfile", "numpy",
+                        "scipy", "typing_extensions", "webrtcvad-wheels"], check=True)
+    return py
+
+
+def cmd_check(a) -> None:
+    """The lecture check, then with --share: every figure's image may travel with the handout (redistribute: yes)."""
+    code = 0
+    try:
+        hd.cmd_check(a)
+    except SystemExit as x:
+        code = x.code or 0
+    if getattr(a, "share", False):
+        run = hd.run_dir(a.run)
+        figs = {f.get("name"): f for f in (hd.load_yaml_file(run / "doc" / "figures.yaml") or []) if isinstance(f, dict)}
+        imgs = {e.get("file"): e for e in (hd.load_yaml_file(run / "images" / "manifest.yaml") or []) if isinstance(e, dict)}
+        names = re.findall(r"^:::\s*figure\s+(\S+)", (run / "doc" / "handout.md").read_text(encoding="utf-8"), re.M)
+        bad = [(n, (figs.get(n) or {}).get("image")) for n in names
+               if str((imgs.get((figs.get(n) or {}).get("image")) or {}).get("redistribute")) != "yes"]
+        for n, f in bad:
+            print(f"[share] figure {n} ({f}): redistribute is not yes; replace it with an image that may travel, or cut it")
+        if bad:
+            print("SHARE CHECK FAILED")
+            code = code or 1
+        else:
+            print("share: every image may travel with the handout")
+    if code:
+        raise SystemExit(code)
+
+
+def cmd_voice(a) -> None:
+    """Optional voice check of the speakers given to turns (media/voice.py, extra packages, no keys):
+    writes work/voice.md, listing turns whose voice is nearer another speaker and turn starts where the
+    voice does not change with the label. Advice for the writer; the build does not read it."""
+    import shutil
+    import subprocess
+    run = hd.run_dir(a.run)
+    man = hd.manifest(run)
+    sp, errs = load_speakers(run, man)
+    sp["_turn_labels"] = {t["n"]: t["label"] for t in man["sections"]}
+    asr, _ = load_asr(run)
+    audio = Path(a.audio) if a.audio else next((p for p in sorted((run / "source").glob("*"))
+                                                if p.suffix.lower() in (".wav", ".mp3", ".m4a", ".webm", ".opus", ".ogg", ".flac", ".mp4")), None)
+    if not audio or not audio.exists():
+        raise SystemExit("no audio: put the recording in source/ or pass --audio <file>")
+    wav = run / "work" / "audio16k.wav"
+    if not wav.exists() or wav.stat().st_mtime < audio.stat().st_mtime:
+        if not shutil.which("ffmpeg"):
+            raise SystemExit("ffmpeg is needed to decode the audio to 16 kHz mono")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(audio), "-ac", "1", "-ar", "16000", str(wav)], check=True)
+    rows = []
+    for i, t in enumerate(man["sections"]):
+        segs = turn_segments(t["n"], toks(correct(t["text"], asr)), sp)
+        whos = {w for _, _, w in segs}
+        end = man["sections"][i + 1]["start"] if i + 1 < len(man["sections"]) else (t.get("end") or t["start"])
+        rows.append({"n": t["n"], "start": _secs(t["start"]), "end": _secs(end) or _secs(t["start"]) + 5,
+                     "who": segs[0][2] if len(whos) == 1 else "?"})
+    tj, oj = run / "work" / "voice-in.json", run / "work" / "voice-out.json"
+    tj.write_text(json.dumps(rows), encoding="utf-8")
+    subprocess.run([str(_voice_python()), "-I", str(HERE / "voice.py"), str(tj), str(wav), str(oj)], check=True)
+    res = json.loads(oj.read_text(encoding="utf-8"))
+    people = sp.get("_people", {})
+    nm = lambda w: people.get(w, {}).get("ko", w or "?")
+    out = ["# 목소리로 본 화자", "",
+           "media/voice.py가 쓴다. 차례마다 그 차례의 목소리가 어느 사람의 목소리(그 사람에게 준 다른 차례들의 평균)에 가까운지,",
+           "차례가 바뀌는 자리의 앞뒤 2.5초가 누구 목소리인지를 본다. 겹친 말, 웃음, 짧은 맞장구는 틀리기 쉽다. 다른 곳은 녹음을 듣고 정한다.", ""]
+    bad = [r for r in res["turns"] if r.get("voice") and r["who"] != "?" and r["voice"] != r["who"]]
+    out += ["## 목소리가 다른 사람에 가까운 차례", ""] + ([
+        f"- §{r['n']}: {nm(r['who'])}에게 주었으나 목소리는 {nm(r['voice'])}에 가깝다 ("
+        + ", ".join(f"{nm(w)} {s:.2f}" for w, s in r['sims'].items()) + ")" for r in bad] or ["- 없음"]) + [""]
+    odd = [r for r in res["starts"] if r.get("before") and r.get("after")
+           and ((r["prev"] != r["who"]) != (r["before"] != r["after"]))]
+    out += ["## 경계와 목소리가 어긋나는 차례 시작", ""] + ([
+        f"- §{r['n']} {short_time(_sec_hms(r['start']))}: 표시는 {nm(r['prev'])} → {nm(r['who'])}, 목소리는 {nm(r['before'])} → {nm(r['after'])}"
+        for r in odd] or ["- 없음"]) + [""]
+    # where the voice changes: runs of one voice shorter than 2 s are folded into their neighbours
+    tl = res.get("timeline") or []
+    runs = []
+    for t, w, _ in tl:
+        if runs and runs[-1][1] == w:
+            runs[-1][2] = t
+        else:
+            runs.append([t, w, t])
+    changed = True
+    while changed and len(runs) > 2:
+        changed = False
+        for k in range(1, len(runs) - 1):
+            if runs[k][2] - runs[k][0] < 1.5 and runs[k - 1][1] == runs[k + 1][1]:
+                runs[k - 1][2] = runs[k + 1][2]
+                del runs[k:k + 2]
+                changed = True
+                break
+    wp = run / "source" / "words.tsv"
+    words_t = [(float(x.split("\t")[0]), x.split("\t")[1]) for x in wp.read_text(encoding="utf-8").splitlines() if "\t" in x] if wp.exists() else []
+    cand = []
+    for t0, w, _ in runs[1:]:
+        at = t0 + 0.8  # the window's centre
+        k = next((i for i, (tt, _) in enumerate(words_t) if tt >= at - 0.6), None)
+        first = " ".join(x for _, x in words_t[k:k + 5]) if k is not None else ""
+        cand.append(f"{short_time(_sec_hms(at))}\t{first}\t{w}")
+    out += ["## 목소리가 바뀌는 자리", "",
+            "목소리가 2초 넘게 다른 사람으로 바뀌는 자리다. 자막 시각과 목소리 창(1.6초)의 어긋남 때문에 몇 초 틀릴 수 있다.",
+            "work/cuts-voice.tsv에 같은 줄이 있다. 녹음과 글로 확인한 줄만 cuts 파일에 옮기고 ingest --cuts로 다시 들인다(FORMAT.md 2).", ""]
+    out += [f"- {c.replace(chr(9), ' · ')}" for c in cand] or ["- 없음"]
+    (run / "work" / "cuts-voice.tsv").write_text("# MM:SS\tfirst words\tlabel (voice; check each line)\n" + "\n".join(cand) + "\n", encoding="utf-8")
+    p = run / "work" / "voice.md"
+    p.write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"{len(bad)} turns nearer another voice, {len(odd)} turn starts where the voice and the labels disagree, "
+          f"{len(cand)} voice changes -> {p}")
 
 
 def cmd_turns(a) -> None:
@@ -1392,13 +2584,32 @@ def cmd_fetch(a) -> None:
     skeleton (url, page, retrieved, sha256, size). The writer fills owner, license, shows, matches_claim,
     why and credit; the build fails until they are filled."""
     import datetime
+    import urllib.error
     import urllib.request
     from PIL import Image
     run = hd.run_dir(a.run)
     (run / "images").mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(a.url, headers={"User-Agent": "Mozilla/5.0 (handout-pipeline media fetch)"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        data, ctype = r.read(), r.headers.get("Content-Type", "")
+    local = Path(a.url[7:].lstrip("/") if a.url.startswith("file://") else a.url)
+    if local.exists():  # a file the writer downloaded in a browser; --url records where it came from
+        data = local.read_bytes()
+        ctype = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                 ".webp": "image/webp", ".gif": "image/gif"}.get(local.suffix.lower(), "")
+        a.url = a.source_url or ""
+        if not a.url:
+            raise SystemExit("a local file needs --url <the address it was downloaded from> (the manifest records it)")
+    else:
+        req = urllib.request.Request(a.url, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "image/avif,image/webp,image/png,image/*,application/pdf,*/*;q=0.8"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data, ctype = r.read(), r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as x:
+            raise SystemExit(
+                f"HTTP {x.code} for {a.url}: the site refuses automated downloads. Look for the same figure in an open copy "
+                "(arXiv, the author's or institution's page, PubMed Central), or open the address in a browser, save the file "
+                "outside the repository (for example in the run's source/reference/) and run: "
+                "fetch <run> <saved file> --url <the address> [--page N] (media/FORMAT.md 7)")
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(a.url.split("?")[0]).stem)[:60] or "image"
     if a.page or "pdf" in ctype or a.url.lower().split("?")[0].endswith(".pdf"):
         import fitz
@@ -1437,10 +2648,6 @@ def cmd_fetch(a) -> None:
           "redistribute, why, credit (media/FORMAT.md 7)")
 
 
-def cmd_check(a) -> None:
-    hd.cmd_check(a)
-
-
 def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] in ("help", "-h", "--help"):
         print(__doc__.strip())
@@ -1448,15 +2655,32 @@ def main() -> None:
     hd.cmd_crop = cmd_crop  # render calls crop through the lecture module
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("ingest"); p.add_argument("src"); p.add_argument("run"); p.set_defaults(func=cmd_ingest)
+    p = sub.add_parser("ingest"); p.add_argument("src"); p.add_argument("run"); p.add_argument("--title")
+    p.add_argument("--again", action="store_true", help="replace the source (only before doc/handout.md exists)")
+    p.add_argument("--cuts", help="captions: the writer's turn starts, 'MM:SS<TAB>first words[<TAB>label]' per line")
+    p.add_argument("--turn-words", dest="turn_words", type=int, default=70, help="captions: cut a turn after this many words at a pause")
+    p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170, help="captions: cut a turn at this many words")
+    p.set_defaults(func=cmd_ingest)
     for name, fn in (("turns", cmd_turns), ("images", cmd_images), ("crop", cmd_crop), ("sheet", hd.cmd_sheet),
-                     ("build", hd.cmd_build), ("render", hd.cmd_render), ("check", hd.cmd_check)):
+                     ("build", hd.cmd_build), ("render", cmd_render), ("check", hd.cmd_check)):
         p = sub.add_parser(name); p.add_argument("run"); p.set_defaults(func=fn)
     p = sub.add_parser("metrics"); p.add_argument("html"); p.set_defaults(func=hd.cmd_metrics)
+    p = sub.add_parser("transcribe"); p.add_argument("run"); p.add_argument("media", help="a video URL or an audio file")
+    p.add_argument("--title"); p.add_argument("--lang", default="en,ko", help="language hints, comma-separated (default en,ko)")
+    p.add_argument("--terms", help="names and terms the recording uses, comma-separated (added to the glossary terms)")
+    p.add_argument("--model", default="stt-async-v6", help="Soniox async model")
+    p.add_argument("--wait", type=int, default=60, help="minutes to wait for the transcription")
+    p.add_argument("--keep-remote", dest="keep_remote", action="store_true", help="do not delete the file and transcription at Soniox")
+    p.add_argument("--turn-words", dest="turn_words", type=int, default=70)
+    p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
+    p.set_defaults(func=cmd_transcribe)
+    p = sub.add_parser("voice"); p.add_argument("run"); p.add_argument("--audio", help="the recording (default: the audio file in source/)")
+    p.set_defaults(func=cmd_voice)
     p = sub.add_parser("fetch"); p.add_argument("run"); p.add_argument("url")
     p.add_argument("--page", type=int, help="PDF page to render at 300 dpi")
     p.add_argument("--name", help="file name in images/")
     p.add_argument("--from-page", dest="from_page", help="the web page the image was found on")
+    p.add_argument("--url", dest="source_url", help="with a local file: the address it was downloaded from")
     p.set_defaults(func=cmd_fetch)
     a = ap.parse_args()
     a.func(a)

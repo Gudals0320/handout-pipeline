@@ -1,0 +1,81 @@
+# Language cues the media gates read (media/STYLE.md 3, FORMAT.md 9).
+# Each item is a regular expression (Python re, case-insensitive for speech cues). The lists are short on
+# purpose: they name general signals, not the phrases of one recording. A run adds its own in doc/cues.yaml
+# with the same keys: lists there are appended to these, limits there replace these.
+
+speech:            # cues in what was said, by the language of the turn (a turn with Hangul in a third of its letters is ko)
+  en:
+    hedge:         # the speaker marks a statement as uncertain; the handout keeps it (work/hedges.md)
+      - "\\bI guess\\b"
+      - "\\bmaybe\\b"
+      - "\\bprobably\\b"
+      - "\\bmight\\b"
+      - "\\bcould (?:have|be)\\b"
+      - "\\bI don't know\\b"
+      - "\\bsomething like\\b"
+      - "\\bsort of\\b"
+      - "\\bI think(?=(?:\\s+\\S+){0,4}\\s+\\d)"   # 'I think' before a number: an estimate
+    relay_other:   # the words that follow are someone else's (quote gate: relay:)
+      - "\\b(?:they|he|she|people|someone|everyone|team|folks)\\b(?:\\s+\\w+){0,4}?\\s+(?:say|says|said|saying|asked|asks|told|tells|(?:was|were|is|are|'re|'s) like)\\b"
+      - "\\b(?:they|he|she)(?:'re|'s| were| was) like\\b"
+    relay_listener: # a host retells what the guest said before ('you said ...'): the account is the guest's
+      - "\\byou (?:said|told|mentioned|were saying)\\b"
+      - "\\bas you said\\b"
+    either:        # alternatives ('or'): the translation keeps them as alternatives
+      - "\\bor\\b"
+  ko:
+    hedge:
+      - "아마"
+      - "것 같"
+      - "글쎄"
+      - "모르겠"
+      - "지도 몰라"
+      - "쯤"
+      - "수도 있"
+    relay_other:
+      - "(?:라고|다고) (?:하더|했|말했|그러)"
+      - "(?:그랬|했|한)대(?:요)?\\b"
+    relay_listener:
+      - "말씀하셨(?:듯이|는데|잖아)"
+      - "(?:하셨|그러셨)잖아"
+    either:
+      - "거나|든지|또는|혹은"
+
+page:              # cues in the Korean handout
+  narration:       # the line retells the conversation (who asked, who answered) instead of explaining
+    - "묻자|물었|묻는다|묻고|되묻|질문하자|질문에"
+  answer:
+    - "답한다|답했|답하자|답하며|대답"
+  narration_noun:  # 'X의 답은', '이 물음은 X가 던진 것': same, as a noun phrase
+    - "의 답은|답은\\s|물음은\\s|질문은\\s|던진 것|던진 물음|꺼낸 물음|의 물음에"
+  attitude:        # an attitude the page reports (needs a non-verbal mark in the source)
+    - "웃(?:으며|으면서|었|는다|음|어 ?보)|농담|한숨|화를 내며|목소리를 높|머뭇"
+  claim_verb:      # a line that ends on a saying or thinking verb ('~라고 본다', '~을 내다본다'): many of them read as minutes
+    - "(?:본다|말한다|설명한다|덧붙인다|내다본다|짐작한다|강조한다|평가한다|믿는다|기억한다|떠올린다|꼽는다|전한다|밝힌다|주장한다|어림한다|추산한다|예상한다)[.]?$"
+  attrib_verb:     # verbs that close an attributed line ('X는 ~라고 본다')
+    - "(?:본다|말한다|부른다|꼽는다|든다|덧붙인다|기억한다|믿는다|내다본다|추산한다|설명한다|전한다|꺼낸다|읽는다|한다|했다|이다|였다)[.]?$"
+  host_lead:       # a line that ends on a host's move ('X는 ~라고 묻는다'); followed by a guest's line it reads as a transcript
+    - "(?:말한다|묻는다|꺼낸다|든다|던진다)[.]?$"
+  relayed:         # the page says the words are passed on
+    - "전한다|전하는|옮긴다|옮긴|했다고"
+  either:
+    - "거나|든지|또는|혹은|이나\\s"
+  soft:            # softeners that keep a strong word weak ('좀 화를 냈다')
+    - "좀|약간|다소|살짝|조금"
+
+strength:          # a weak word in the original and a strong Korean rendering of it, checked in quotes (and in the body of the
+                   # sections whose turns say it, with body: true); a run adds pairs it met in doc/cues.yaml
+  - {said: "\\b(?:pretty|quite|fairly|somewhat|kind of|sort of|a bit|a little)\\s+\\w+", strong: "정말|매우|아주|굉장히|무척|너무|대단히", advice: "a hedged intensity ('pretty', 'quite', 'a bit') became a strong one; use '꽤', '제법', '좀'"}
+                   #   - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder; write 언짢아했다", body: true}
+
+limits:            # warning thresholds; each says what it guards
+  attribution_share: 0.3     # share of a section's body lines that name who said it: above it the section reads as minutes
+  attribution_min: 3         # ... and at least this many lines
+  lead_repeat: 0.55          # bigram similarity of a lead line and the first lines under it: the post restates the lead
+  statement_repeat: 5        # the same statement (similarity 0.5) this many times in the handout
+  claim_verb_share: 0.06     # share of body lines ending in a saying/thinking verb: above it the handout reads as minutes
+  name_share: 0.12           # share of body lines that name one speaker: above it, write exposition and name them where it matters
+  quote_share: 0.3           # a guest who spoke this share of the words has at least one quote
+  chart_width: 60            # a chart printed narrower than this (% of the column) has unreadable axis text
+  blank_page: 0.3            # a page whose bottom this share is blank (not the last page): warning
+  blank_page_fail: 0.4       # ... and above this share the render fails (a pushed figure or act head left half a page)

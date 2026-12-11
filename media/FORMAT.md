@@ -6,12 +6,15 @@ run 폴더 하나가 녹음 하나다. 원고는 lecture와 같은 `doc/handout.
 
 ```
 runs/<이름>/
-  source/        ingest가 만든다. transcript.txt(제목과 차례만), transcript.md, sections.txt, manifest.json
-    reference/   손으로 넣는 참고 원천: official-transcript.md(공식 녹취록), 회차 소개 페이지(있으면)
-  doc/           원고: handout.md, speakers.yaml, asr.yaml, figures.yaml, calc.py, glossary.yaml, terms.yaml(선택), fig/(crop이 만든다)
-  images/        모아 온 이미지 원본과 manifest.yaml
+  source/        ingest가 만든다. transcript.txt(제목과 차례만), transcript.md, sections.txt, manifest.json,
+                 words.tsv(자막일 때 낱말과 시각). 녹음 파일(선택)도 여기 둔다
+    reference/   손으로 넣는 참고 원천: official-transcript.md(공식 녹취록, 있을 때만), 회차 소개 페이지, 손으로 받은 PDF
+  doc/           원고: handout.md, speakers.yaml, asr.yaml, figures.yaml, calc.py, glossary.yaml,
+                 terms.yaml·cues.yaml(선택), cuts.tsv(자막의 차례 경계, 선택), fig/(crop이 만든다)
+  images/        모아 온 이미지 원본, manifest.yaml, considered.yaml(보고 고르지 않은 이미지)
   work/          notes.md, outline.md, turns.md(turns가 만든다), 확인용 그림
-                 build가 만들고 작성자가 칸을 채우는 것: causes.md, official-only.md / build가 만드는 보고: official-diff.md
+                 build가 만들고 작성자가 칸을 채우는 것: causes.md, hedges.md, asr-review.md, official-only.md
+                 build가 만드는 보고: official-diff.md / voice가 만드는 보고: voice.md, cuts-voice.tsv
   out/           handout.html, handout.pdf, pages/pNN.png, check.json
 ```
 
@@ -19,7 +22,33 @@ runs/<이름>/
 
 ## 2. 녹취와 화자: `source/`, `doc/speakers.yaml`
 
-**녹취 원천**은 ASR 앱이 내보낸 텍스트다. 한 차례(turn)는 `<화자 표시> <시각>` 줄(`참석자 2 00:48`, `Speaker 1 1:02:03`)로 시작하고, 다음 차례 줄 앞까지가 그 차례의 말이다. 첫 차례 앞의 줄은 첫 줄(제목)만 남기고 버린다. 앱이 그 자리에 올린 사람의 계정을 적기 때문이다. 길이(`36분 59초`)가 그 머리에 있으면 마지막 차례의 끝 시각으로 쓴다.
+**녹취 원천**은 셋 가운데 하나다. 말은 영어든 한국어든 된다.
+
+- **녹음이나 영상만 있을 때(기본 경로): `transcribe`.** 화자 분리를 켠 음성 인식(Soniox)으로 녹취를 만든다.
+
+  ```
+  bash media/md.sh transcribe runs/m01 <영상 URL 또는 녹음 파일> [--lang en,ko] [--terms "이름,용어,…"]
+  ```
+
+  - URL이면 yt-dlp로 녹음(mp3), 영상 정보(`*.info.json`: 제목, 채널, 설명), 자동 자막(`*.vtt`)을 `source/`에 받는다. 유튜브는 `--js-runtimes node`가 없으면 막히는 일이 있어 Node.js가 필요하다. ffmpeg도 필요하다.
+  - 녹음을 Soniox Files API에 올리고, 화자 분리와 언어 힌트(`--lang`, 기본 en,ko), 맥락(제목, 채널, 영상 설명, `--terms`와 `doc/glossary.yaml`의 용어)을 붙여 비동기 전사를 만든다(`--model`, 기본 `stt-async-v6`). 끝나면 결과 전체를 `source/soniox.json`에 남기고, Soniox 쪽 파일과 전사는 지운다(`--keep-remote`로 남긴다).
+  - 키는 환경 변수 `SONIOX_API_KEY`에서만 읽는다. 없으면 멈춘다. 키를 출력하거나 파일에 쓰지 않는다.
+  - 토큰을 낱말로 잇고, 화자가 바뀌면 새 차례, 한 화자의 긴 말은 자막과 같은 규칙(70낱말 뒤 쉼, 170낱말에서 가장 긴 쉼)으로 나눈다. 화자 표시는 `Speaker N`이다. `source/transcript-soniox.txt`(ASR 앱과 같은 꼴)를 쓰고 바로 `ingest`한다.
+  - 자기 점검 `work/transcribe-check.md`: 토큰과 차례의 낱말 수, 화자별 낱말 수, 5초 넘는 침묵, 2초가 안 되는 화자 전환(맞장구이거나 분리 실수), 신뢰도 0.5 미만 낱말. 사람이 녹음을 듣고 고친다.
+  - `transcribe runs/m01 runs/m01/source/soniox.json [--turn-words N]`은 다시 전사하지 않고 저장한 결과로 차례를 다시 나눈다(원고를 쓰기 전에만).
+  - 키나 녹음이 없으면 아래 자막 경로를 쓴다.
+
+- **ASR 앱의 텍스트(있을 때):** 한 차례(turn)는 `<화자 표시> <시각>` 줄(`참석자 2 00:48`, `Speaker 1 1:02:03`)로 시작하고, 다음 차례 줄 앞까지가 그 차례의 말이다. 표시의 꼴은 앱마다 달라도 된다. 첫 차례 앞의 줄은 첫 줄(제목)만 남기고 버린다. 앱이 그 자리에 올린 사람의 계정을 적기 때문이다. 길이(`36분 59초`)가 그 머리에 있으면 마지막 차례의 끝 시각으로 쓴다.
+- **자막(키나 녹음이 없을 때의 대안):** WebVTT(`.vtt`), SRT, 또는 시각 줄과 글 줄이 번갈아 오는 목록(영상 사이트의 녹취 창을 복사한 것). 자동 자막처럼 앞 줄을 되풀이하는 자막은 한 번만 읽는다. 낱말 시각(`<00:01:02.345><c>`)이 있으면 그것을 쓰고, 줄 단위로 읽은 낱말 수와 맞춰 본다(1% 넘게 다르면 경고). `>>`나 줄머리의 `- `는 화자가 바뀌는 표시다. 그 뒤의 `NAME:`은 화자 표시가 된다. 표시가 없는 차례는 `?`다.
+
+  자막의 한 화자 구간은 ASR 앱의 문단처럼 차례로 나뉜다. 70낱말을 넘으면 다음 쉼(0.8초)이나 문장 끝에서, 170낱말이면 마지막 50낱말 가운데 가장 긴 쉼에서 자른다(`--turn-words`, `--turn-words-max`). 차례가 인용, `src`, 이름 검사의 단위라서 수천 낱말짜리 차례는 쓸 수 없다. ASR 앱의 녹취에 300낱말이 넘는 차례가 많으면 앱에서 문단을 더 잘게 내보낸다.
+
+  ```
+  bash media/md.sh ingest <자막.vtt> runs/m01 --title "<회차 제목>"
+  bash media/md.sh ingest <자막.vtt> runs/m01 --title "<회차 제목>" --cuts runs/m01/doc/cuts.tsv --again   # 경계를 정한 뒤 다시
+  ```
+
+  **차례 경계(`cuts`):** 화자 표시가 없는 자막은 작성자가 화자가 바뀌는 자리를 정한다. 한 줄에 한 차례, `MM:SS<TAB>그 차례의 첫 낱말들<TAB>화자 표시`(`화자 표시<TAB>MM:SS<TAB>첫 낱말들`도 된다)로 적고 `--cuts`로 다시 들인다. 첫 낱말은 시각 앞뒤 8초 안에서 찾는다. 경계가 정해지면 표시 대신 경계가 차례를 가른다. `--again`은 원고(`doc/handout.md`)가 생기기 전에만 된다. 차례 번호가 바뀌기 때문이다. 경계는 원고를 쓰기 전에 정한다.
 
 ingest는 차례마다 번호 `§N`을 매긴다. 차례가 lecture의 원문 절 자리에 선다. 절의 `src`와 머리 정보의 `omit`, `cut`은 이 번호로 쓰고, 모든 차례가 어느 절이나 프롤로그의 `src`, `omit`, `cut`에 들어야 한다(빌드가 검사한다).
 
@@ -27,30 +56,42 @@ ingest는 차례마다 번호 `§N`을 매긴다. 차례가 lecture의 원문 �
 
 ```
 people:
-  - id: anna                      # 인용 블록이 쓰는 이름(소문자, 숫자, -, _)
-    name: Anna Goldie             # 원어 이름
-    ko: 애나 골디                 # 문서가 쓰는 한글 이름
+  - id: kim                       # 인용 블록이 쓰는 이름(소문자, 숫자, -, _)
+    name: Jane Kim                # 원어 이름
+    ko: 제인 김                   # 문서가 쓰는 한글 이름
     role: guest                   # host(진행) | guest(출연) | other
-    about: Ricursive Intelligence 공동창업자·CEO   # 표지 "말하는 사람" 줄의 한 줄 소개
+    about: 어느 연구소의 공동창업자   # 표지 "말하는 사람" 줄의 한 줄 소개
     evidence:                     # 이 표시를 이 사람으로 본 근거(차례 번호와 시각, 공식 녹취록, URL)
-      - "§32 11:58 '참석자 3' says 'Azalia and I'"
+      - "§32 11:58 '참석자 3' says 'Lee and I'"
 labels:
-  "참석자 3": anna                # 모든 화자 표시를 사람에게 잇는다
+  "참석자 3": kim                 # 모든 화자 표시를 사람에게 잇는다
+assign:                           # 표시가 '?'인 차례(표시 없는 자막): 차례 범위마다 사람과 근거
+  - {turns: "1,4,6-9", speaker: host1, why: 첫 차례의 환영 인사와 질문들}
 fixes:                            # 화자 분리가 틀린 곳: 근거로 보일 수 있는 것만
   - turn: 3                       # 차례 번호
-    from: "Thank you so much for joining us"   # 이 말부터(녹취의 낱말 그대로)
-    to: "to kick off"             # 이 말 앞까지(빼면 차례 끝까지)
-    speaker: sonya
-    why: 공식 녹취록이 이 환영 인사를 Sonya Huang에게 돌린다
+    from: "Thanks for having me"  # 이 말부터(녹취의 낱말 그대로)
+    to: "so let's start"          # 이 말 앞까지(빼면 차례 끝까지)
+    speaker: kim
+    why: 진행자의 소개 뒤에 출연자가 답한다(목소리 확인: work/voice.md)
 uncertain:                        # 누구의 말인지 보일 수 없는 차례: 인용하지 않는다
   - {turn: 92, why: 겹친 말 속의 짧은 yes}
 ```
+
+표시가 `?`인 차례는 `assign`이나 `uncertain`에 모두 들어야 한다(빌드가 막는다). 한 차례 안에서 화자가 바뀌면 `fixes`의 `from`/`to`로 가른다. 바뀌는 자리가 많으면 `cuts`로 다시 들이는 편이 낫다.
+
+**목소리 확인(선택): `bash media/md.sh voice <run> [--audio <파일>]`.** 글만으로 정한 경계는 틀릴 수 있다(진행자의 맞장구처럼 들리는 출연자의 말). 녹음 파일이 있으면 화자 임베딩으로 확인한다. 미리 학습된 화자 인코더(resemblyzer, CPU, 키 없음)를 처음 한 번 따로 만든 가상 환경에 설치한다(`MEDIA_VOICE_VENV`로 자리를 바꾼다). ffmpeg가 녹음을 16 kHz로 푼다. 사람마다 그 사람에게 준 차례들의 평균 목소리를 기준으로 삼아 `work/voice.md`에 세 가지를 쓴다.
+
+- 목소리가 준 사람보다 다른 사람에 가까운 차례
+- 차례가 바뀌는 자리의 앞뒤 2.5초 목소리가 표시와 어긋나는 곳
+- 0.5초마다 본 목소리가 2초 넘게 바뀌는 자리. 같은 줄이 `work/cuts-voice.tsv`에 `cuts` 꼴로 있다
+
+처음에는 글로 확실한 차례 몇 개(진행자의 첫 인사, 출연자의 자기소개)만 `assign`에 주고 돌려도 된다. 목소리가 바뀌는 자리를 녹음과 글로 확인해 `cuts`에 옮긴다. 겹친 말, 웃음, 짧은 맞장구, 비슷한 두 목소리에서는 틀린다. 빌드는 이 보고를 읽지 않는다. 판단은 작성자가 하고 근거를 `why`에 적는다.
 
 `bash media/md.sh turns <run>`이 이름과 교정을 적용한 녹취를 `work/turns.md`로 쓴다. 고친 곳은 `→ 이름:` 줄로 보인다. 읽기와 인용은 이 파일로 한다.
 
 사람의 `aka`(목록)에 공식 녹취록이 쓰는 다른 이름 꼴을 적을 수 있다.
 
-**공식 녹취록: `source/reference/official-transcript.md`.** 출판사가 낸 화자 표시 녹취록이 있으면 이 이름으로 둔다. 머리에 `# url:`과 `# retrieved:` 줄을 적고, 본문은 문단마다 `**Name:** 말` 꼴이다(이름은 `speakers.yaml`의 `name`이나 `aka`). `[laughs]` 같은 비언어 표시는 그대로 둔다. 첫 화자 문단부터 다음 `## ` 제목 앞까지 읽는다. 있으면 빌드가 다음을 한다.
+**공식 녹취록(있을 때만): `source/reference/official-transcript.md`.** 없어도 된다. 없으면 빌드가 경고하고, 인용과 화자는 ASR(자막)로만 대조한다. 출판사가 낸 화자 표시 녹취록이 있으면 이 이름으로 둔다. 머리에 `# url:`과 `# retrieved:` 줄을 적고, 본문은 문단마다 `**Name:** 말` 꼴이다(이름은 `speakers.yaml`의 `name`이나 `aka`). `[laughs]` 같은 비언어 표시는 그대로 둔다. 첫 화자 문단부터 다음 `## ` 제목 앞까지 읽는다. 있으면 빌드가 다음을 한다.
 
 - ASR 낱말과 공식 녹취록 낱말을 맞춰 놓는다(차례마다 대응하는 공식 구간).
 - 차례(고친 뒤)의 화자가 공식 녹취록의 화자와 다르면 막는다. 공식 녹취록이 화자를 밝힌 `uncertain` 차례도 막는다(`fixes`로 풀어 준다).
@@ -58,25 +99,25 @@ uncertain:                        # 누구의 말인지 보일 수 없는 차례
 - `work/official-only.md`: 공식 녹취록에만 있는 말(ASR이 놓친 여섯 낱말 이상)을 차례와 함께 적고, 줄마다 `use:` 칸을 둔다. 작성자가 `use: 2.1`(쓴 절)이나 `use: skip: <까닭>`으로 채운다. 본문이 쓰는 차례의 칸이 비면 빌드가 막는다. 채운 칸은 다음 빌드에도 남는다.
 - `work/official-diff.md`: 본문이 쓰는 차례에서 두 녹취가 이름이나 대문자 낱말로 갈리는 곳. 정하지 않은 곳이 있으면 경고하고, `asr.yaml`의 결정 항목(3절)으로 정한다.
 
-**음성 화자 분리:** 이 파이프라인은 mp3에서 화자를 다시 가르지 않는다. 공개된 대담은 대개 공식 녹취록이나 회차 소개가 있고, 녹취 안의 자기 지칭과 이름 부르기로 사람을 정할 수 있다. ASR 앱의 오류는 주로 차례 경계(인사와 질문이 한 차례에 붙는 것)에 있어서 텍스트 근거로 고칠 수 있다. 음성 분리 도구는 모델 토큰과 계산 시간이 들고, 겹친 말에서는 여전히 틀린다. 공식 녹취록이 없고 화자 표시가 근거로 갈리지 않는 녹음이 나오면 그때 붙인다(도구가 키를 쓰면 보통 환경 변수로 받는다).
 
 ## 3. ASR 교정표: `doc/asr.yaml`
 
 ```
-- {asr: "(?i)alpha ?chip|\\bAlphaj\\b", fix: AlphaChip, ref: "https://deepmind.google/blog/…"}
-- {asr: "\\bCHiP\\b", fix: chip, ref: official transcript}
-- {asr: "\\bGazoli and I\\b", fix: Azalia and I, ref: official transcript, check: false}
+- {asr: "(?i)deep ?seek", fix: DeepSeek, ref: "https://…/about"}
+- {asr: "\\bmixture of experts\\b", fix: mixture-of-experts, ref: "arXiv 2101.03961 (the paper's spelling)"}
+- {asr: "\\bcourt\\b(?= runs)", fix: code, ref: "context: '… court runs on GPUs' is about software", check: false}
 ```
 
 - `asr`는 녹취에 대한 정규식, `fix`는 교정형, `ref`는 교정형의 근거(URL, 공식 녹취록, 논문)다. 위에서부터 차례로 적용하므로 긴 꼴을 먼저 쓴다.
 - 빌드는 페이지(본문, 캡션, 표, 인용의 한국어 줄)에 `asr` 꼴이 보이면 막는다. 문맥이 있어야만 오류인 꼴(일반 낱말과 겹치는 꼴)은 `check: false`로 검사에서 빼고 교정에만 쓴다.
 - 인용 원문을 녹취와 대조할 때 이 교정을 먼저 적용한다. 그래서 인용 원문은 교정형으로 쓴다.
 - 교정표가 필요 없는 녹취는 `[]`로 둔다.
+- **문맥으로만 정한 교정:** 근거가 문맥뿐인 교정(`ref: "context: <까닭>"`, 또는 공식 녹취록을 근거로 대지 않은 `check: false`)은 녹취를 바꿔 쓰는 일이다. 빌드가 본문이 쓰는 차례에서 그 교정이 바꾼 자리를 모두 `work/asr-review.md`에 차례, 시각, 앞뒤 말과 함께 적고, 줄마다 `heard:` 칸을 둔다. 작성자가 녹음의 그 시각을 듣고(공식 녹취록이 있으면 그 자리를 읽고) 들린 말을 적는다(`heard: code`, `heard: unclear, kept as ASR`). 교정형이 인용 원문에 들어가는 자리의 칸이 비면 빌드가 막고, 나머지는 경고한다. 자동 자막은 이런 교정이 수십 개가 될 수 있다. 들어서 정할 수 없으면 그 말을 인용하지 않는다.
 - **결정 항목:** 공식 녹취록과 ASR이 다른 곳은 어느 쪽을 따를지 적는다.
 
   ```
   - {decide: "people from EDA", official: "people from media", use: official, why: 문맥이 미디어 업계 이야기다}
-  - {decide: "TPU blocks", official: "CPU blocks", use: asr, why: 대화 전체가 TPU 블록을 말한다}
+  - {decide: "the model weights", official: "the modal weights", use: asr, why: 대화 전체가 모델 가중치를 말한다}
   ```
 
   `use: official`이면 그 ASR 말을 공식 말로 고치는 교정이 되고, `use: asr`이면 ASR 말을 그대로 둔다. 공식 녹취록도 받아쓰기라 틀릴 수 있다. 소리와 문맥으로 정하고 `why`에 근거를 쓴다.
@@ -85,63 +126,73 @@ uncertain:                        # 누구의 말인지 보일 수 없는 차례
 
 lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 
-- **머리 정보:** `super`, `headline`, `title`, `footer`를 쓴다. `deck`, `decks`, `pages`, `pg`, `en`은 쓰지 않는다(교안이 없다). `super`는 출처 프로그램과 회차, 주제를 적는다(예: `Training Data · Ep. 75 · AI로 칩을 설계하다`). `omit`은 차례 번호다.
+- **머리 정보:** `super`, `headline`, `title`, `footer`를 쓴다. `deck`, `decks`, `pages`, `pg`, `en`은 쓰지 않는다(교안이 없다). `super`는 출처 프로그램과 회차, 주제를 적는다(예: `<프로그램> · Ep. 12 · <주제>`). `omit`은 차례 번호다.
 - **머리 정보 `cut`:** 내용이 있지만 뺀 차례를 까닭과 함께 적는다. `omit`과 같이 차례 범위 검사를 통과시키고, 까닭이 원고에 남는다.
 
   ```
   cut:
-    - {turns: "88-89", why: 채용하려는 직군을 나열한다. 기술 설명과 주장에 보탤 것이 없다}
+    - {turns: "88-89", why: 채용 공고를 읽는다. 기술 설명과 주장에 보탤 것이 없다}
   ```
 
-- **막 머리:** `nav`, `summary`를 쓴다. 막의 `src`는 쓰지 않는다. 빌드가 막에 든 절의 `src`를 합쳐 만들고, 막 머리와 표지 목차에 녹취 시각과 차례 범위가 보인다. 프롤로그(`00`)는 자기 `src`를 쓴다.
-- **절 머리:** `## 1.2 제목 {src="17-20,34"}`. 모든 절에 `src`가 있어야 한다. 절 머리 위에 "녹취 MM:SS–MM:SS"가 보인다. 본문이 이름으로 부른 사람은 그 `src` 안에서 말해야 한다.
+- **막 머리:** `nav`, `summary`를 쓴다. 그림이 하나도 없는 막(프롤로그 빼고)은 `nofig="<까닭>"`이 있어야 한다(빌드가 막는다). 그림 계획을 막마다 세웠다는 기록이다. 막의 `src`는 쓰지 않는다. 빌드가 막에 든 절의 `src`를 합쳐 만들고, 막 머리와 표지 목차에 녹취 시각과 차례 범위가 보인다. 프롤로그(`00`)는 자기 `src`를 쓴다.
+- **절 머리:** `## 1.2 제목 {src="17-20,34"}`. 모든 절에 `src`가 있어야 한다. 절 머리 위에 녹취 시각이 보인다(떨어진 범위는 범위마다). 막 머리는 쓴 차례의 분 수와 범위를 보인다. 본문이 이름으로 부른 사람은 그 `src` 안에서 말해야 한다.
+- **한 절은 한 주제:** 절의 `src`가 진행자의 질문 둘 이상에 답하면(질문 꼴 차례 둘 이상) 빌드가 막는다. 절을 나누거나, 한 주제인 까닭을 `join="<까닭>"`에 적는다. 막 리드와 `summary`가 그 막의 절을 하나도 가리키지 않으면 경고한다. 진행자의 개회 소개처럼 여러 절이 기대는 차례는 프롤로그나 첫 절의 `src`에 한 번만 넣고, 다른 절은 본문에서 "앞의 소개처럼"으로 가리킨다(범위 표시가 녹취 처음부터로 늘어나지 않게).
 - **인용 블록:**
 
   ```
-  ::: quote 05:31 anna
-  우리는 half-perimeter wirelength에는 관심이 없어요.
-  en: we don't care about half-perimeter wirelength
+  ::: quote 05:31 kim
+  우리는 벤치마크 점수에는 관심이 없어요.
+  en: we don't care about the benchmark score
+  why: 업계가 쓰는 잣대를 버린 판단을 그 사람의 말로 들려준다
   :::
   ```
 
-  - 머리는 `::: quote <차례 시작 시각> <사람 id>`다. 같은 시각에 차례가 둘이면 `::: quote §14 anna`처럼 차례 번호를 쓴다. 시각은 `sections.txt`와 `turns.md`의 차례 시작 시각이다.
-  - 한국어 줄 1–3개(한 줄에 한 호흡), 그다음 `en:` 한 줄(원문), `why:` 한 줄(필수, 페이지에 안 보임: 왜 이 말을 그 사람의 말로 들려줘야 하는지 한 문장), 필요하면 `relay:` 한 줄이다. 따옴표는 쓰지 않는다(페이지가 붙인다).
-  - `relay: <누구의 말>`: 말하는 사람이 다른 사람의 말을 전하는 대목이다. 페이지에 "애나 골디가 옮긴 TPU 팀의 말"로 보인다. 원문 바로 앞에 전하는 말의 표지("they were like", "he said")가 있는데 `relay:`가 없으면 빌드가 막는다.
+  - 머리는 `::: quote <차례 시작 시각> <사람 id>`다. 같은 시각에 차례가 둘이면 `::: quote §14 kim`처럼 차례 번호를 쓴다. 시각은 `sections.txt`와 `turns.md`의 차례 시작 시각이다.
+  - 한국어 줄 1–3개(한 줄에 한 호흡), 그다음 `en:` 한 줄(원문. 말이 영어가 아니면 `orig:`로 써도 된다), `why:` 한 줄(필수, 페이지에 안 보임: 왜 이 말을 그 사람의 말로 들려줘야 하는지 한 문장), 필요하면 `relay:` 한 줄이다. 따옴표는 쓰지 않는다(페이지가 붙인다).
+  - `why:`는 그 말의 종류로 시작한다: `틀:`(말한 사람이 지은 이름, 정의, 비유, 문제의 틀), `판단:`, `예측:`, `태도:`, `경험:`, `반응:`(감탄, 놀람). 빠지면 빌드가 막고, 반응이 인용의 3분의 1을 넘으면 경고한다.
+  - `relay: <누구의 말>`: 말하는 사람이 다른 사람의 말을 전하는 대목이다. 페이지에 "제인 김이 옮긴 고객사의 말"로 보인다. 원문 바로 앞에 전하는 말의 표지(`cues.yaml`의 `relay_other`: "they said", "he told us", "they were like", "~라고 했대요")가 있는데 `relay:`가 없으면 빌드가 막는다.
+  - **한국어 대담:** 말이 한국어면 원문 줄(`orig:`)만 써도 된다. 그 줄이 인용으로 보이고, 같은 말의 원문 줄은 다시 보이지 않는다. 다듬은 한국어 줄을 따로 쓰면 원문 줄이 그 밑에 작게 보인다.
   - 페이지에는 한국어 인용, 말한 사람의 한글 이름과 시각, 그 밑에 작은 원문 줄이 보인다.
   - 빌드가 검사하는 것: 그 시각에 차례가 있는가, 그 차례가 그 절의 `src`에 있는가, 원문 낱말의 80% 이상이 그 차례에 같은 순서로 있는가(교정표 적용 뒤, 말버릇은 빼도 된다), 공식 녹취록의 그 자리와도 80% 이상 맞는가, 그 자리의 화자가 머리의 사람인가(`fixes` 적용 뒤), 화자가 불확실한 차례가 아닌가, 전하는 말인데 `relay:`가 빠지지 않았는가, `why:`가 있는가, 다른 인용과 겹치지 않는가, 원문이 70낱말 이하인가, 인용 수가 절 수 이하이고 한 절에 둘 이하인가. 인용 속 숫자는 경고한다.
 - **본문 속 따옴표:** 포스트 안의 따옴표 인용은 25자까지다. 더 긴 말은 인용 블록으로 쓴다(빌드가 막는다).
 - **그림 캡션:** `::: figure <name>`의 첫 줄은 그 이미지가 보여 주는 것만 쓴다. 출처, 라이선스, 쪽 번호는 쓰지 않는다. 빌드가 `· 출처: <credit> (<license>)`를 붙인다. 포인터 해설 줄은 lecture와 같다. 캡션이 매니페스트의 `shows`나 `what`에 없는 이름이나 숫자를 말하면 경고한다.
 - **인과 문장과 `work/causes.md`:** 빌드가 본문의 인과 문장("때문", "그래서", "므로" 등)과 비유를 `work/causes.md`에 `- [자리] 문장` 줄로 모으고, 줄마다 `source:` 칸을 둔다. 작성자가 `source: §12`, URL, `paper`/`논문`/`arXiv`/`blog`로 시작하는 출처, 또는 `일반 지식: <교과서에 나오는 까닭>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 채운 칸은 다음 빌드에도 남는다.
-- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다.
+- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`plasma gun`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다.
 
   ```
-  - {term: placement, use: 배치, avoid: ["플레이스먼트", "레이아웃"]}
-  - {term: wirelength, use: wire 길이, avoid: ["와이어 ?길이", "배선 ?길이"]}
+  - {term: inference, use: 추론, avoid: ["인퍼런스"]}
+  - {term: fine-tuning, use: fine-tuning, avoid: ["파인 ?튜닝", "미세 ?조정"]}
   ```
+- **유보와 `work/hedges.md`:** 빌드가 본문이 쓰는 차례에서 출연자가 단 유보(`cues.yaml`의 `hedge`: "I guess", "probably", "아마", "~것 같")를 모아 줄마다 `use:` 칸을 둔다. 작성자가 `kept 3.2: ~로 추산한다`(살린 자리), `not used: <그 말을 본문에 쓰지 않음>`, `filler: <말버릇>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 원문이 "or"로 둘 중 하나를 말했는데 한국어가 둘 다 참인 것처럼 이으면 경고한다.
 
 ## 5. 수치: `doc/calc.py`
 
-lecture/FORMAT.md 11절의 검산 규칙과 같다. 대담에 계산 예제가 거의 없으면 첫 다섯 줄 안에 `# no worked numbers: <까닭>`을 쓰고, 본문이 쓰는 숫자(세대 수, 블록 수, 비율, 연도 차이)를 `assert`로 맞춘다.
+lecture/FORMAT.md 11절의 검산 규칙과 같다. 대담에 계산 예제가 거의 없으면 첫 다섯 줄 안에 `# no worked numbers: <까닭>`을 쓰고, 본문이 쓰는 숫자(세대 수, 개수, 비율, 연도 차이)를 `assert`로 맞춘다. `assert`가 있는 블록(빈 줄로 나뉜 줄 묶음)마다 `# source: <§N, 논문, URL, 또는 arithmetic>` 줄이 있어야 한다(빌드가 막는다). 말한 사람의 이름이 붙은 포스트의 숫자가 그 절의 차례에 없으면 경고한다. 바깥 자료의 숫자는 그 사람의 말과 다른 포스트에 두고 `note`에 출처를 쓴다.
+
+**한 인식기만 들은 숫자: `work/numbers.md`.** 공식 녹취록이 없으면, 본문과 인용에 쓴 숫자 가운데 그 절의 차례에서 온 것(말한 숫자, 단위, 연도)을 빌드가 모으고 줄마다 `confirmed:` 칸을 둔다. 자동 받아쓰기는 숫자를 잘 틀린다("15"를 "50"으로, "7"을 "70"으로). 다른 받아쓰기(`transcribe`로 만든 녹취에는 함께 받은 자막, 자막으로 들인 녹취에는 `soniox.json`)가 그 차례에서 같은 수를 들었으면 빌드가 `auto:`로 채운다. 나머지는 작성자가 `paper: <출처>`, `audio MM:SS: <들린 말>`로 채운다. 빈 칸은 빌드가 막는다. 같은 녹취를 고쳐 쓴 텍스트(자막을 옮긴 txt)는 둘째 인식기가 아니다.
+
+**계산과 말이 어긋날 때:** `calc.py`가 녹취의 숫자로 낸 결과가 말한 사람의 정성적 표현("more than a tenth", "about half")과 어긋나면, 계산보다 그 숫자의 받아쓰기를 먼저 의심한다. 그런 표현은 `assert`로 함께 적는다(예: `assert share > 0.1  # source: §9 'more than a tenth'`).
 
 ## 6. 그림 좌표: `doc/figures.yaml`
 
-lecture/FORMAT.md 8절과 같다(`name`, `image`, `box`, `mask`, `anno`, `alt`, `width`). 수치 도표는 `kind: chart`를 단다. 그러면 포인터 해설마다 도표에서 읽은 숫자가 있어야 한다(없으면 경고). `image`는 `images/manifest.yaml`에 있는 파일 이름이다. 좌표는 `work/grid/`의 5% 격자 그림에서 읽는다. crop은 자른 그림의 폭을 1600 px로 줄여 `doc/fig/`에 둔다. 상자가 없는 사진은 `anno: []`로 쓴다.
+lecture/FORMAT.md 8절과 같다(`name`, `image`, `box`, `mask`, `anno`, `alt`, `width`). 수치 도표는 `kind: chart`를 단다. 그러면 포인터 해설마다 도표에서 읽은 숫자가 있어야 하고(없으면 경고), `width`가 60% 아래면 축 글자가 작아진다고 경고한다(`cues.yaml`의 `chart_width`). `image`는 `images/manifest.yaml`에 있는 파일 이름이다. 좌표는 `work/grid/`의 5% 격자 그림에서 읽는다. crop은 자른 그림의 폭을 1600 px로 줄여 `doc/fig/`에 둔다. 상자가 없는 사진은 `anno: []`로 쓴다.
 
 ## 7. 이미지 매니페스트: `images/manifest.yaml`
 
 ```
-- file: tpu-v4-board.png         # images/ 안의 파일
-  what: TPU v4 package and board # 무엇이 찍혔나(원천의 설명)
-  shows: TPU v4 package, heat spreader, board  # 이미지에 실제로 보이는 것(캡션이 말할 수 있는 이름과 숫자)
-  matches_claim: 대화가 말하는 TPU 세대의 실물이다. 배치 결과는 보이지 않는다   # 본문의 주장과 어디까지 맞는가
-  page: https://commons.wikimedia.org/wiki/File:TPU_v4.png   # 찾은 페이지
-  url: https://upload.wikimedia.org/…/TPU_v4.png             # 받은 파일(PDF면 URL과 쪽, dpi)
-  owner: Norman P. Jouppi et al. (Google)                    # 저작권자나 만든 사람
+- file: device-photo.png         # images/ 안의 파일
+  what: the prototype device in the lab   # 무엇이 찍혔나(원천의 설명)
+  shows: vacuum chamber, two coils, a ruler   # 이미지에 실제로 보이는 것(캡션이 말할 수 있는 이름과 숫자)
+  matches_claim: "2.1: 대화가 말하는 시험 장치의 실물이다. 측정 결과는 보이지 않는다"   # 뒷받침하는 절 번호와 맞는 범위
+  page: https://commons.wikimedia.org/wiki/File:…            # 찾은 페이지
+  url: https://upload.wikimedia.org/…/device.png             # 받은 파일(PDF면 URL과 쪽, dpi)
+  owner: <만든 사람이나 기관>                                 # 저작권자나 만든 사람
   license: CC BY 4.0             # 라이선스나 이용 조건
   redistribute: "yes"            # yes | no | unknown: 핸드아웃을 남과 나눌 때 함께 가도 되나
   retrieved: "2026-12-12"        # 받은 날
-  why: 대화가 말하는 칩을 실물로 보인다     # 글로 대신할 수 없는 무엇을 보이나(한 문장)
-  credit: Jouppi et al., ISCA 2023 (Wikimedia Commons)       # 캡션에 붙는 출처
+  why: 대화가 말하는 장치를 실물로 보인다     # 글로 대신할 수 없는 무엇을 보이나(한 문장)
+  credit: <저자>, <학술지> 2023 (Wikimedia Commons)          # 캡션에 붙는 출처(라이선스는 빌드가 붙인다)
+  no_pointers: ''                # 포인터 해설 없이 쓰는 그림이면 본문이 그 그림을 어디에 쓰는지
   sha256: …                      # images가 채운다
   size: 2048x1536                # images가 채운다
 ```
@@ -153,6 +204,12 @@ bash media/md.sh fetch <run> <URL> [--name <파일 이름>] [--from-page <찾은
 ```
 
 URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 gif는 PNG로 바꾼다) 매니페스트에 빈 칸이 있는 항목을 덧붙인다(`url`, `page`, `retrieved`, `sha256`, `size`는 채워져 있다). 작성자가 나머지 칸을 채운다. 키가 필요한 원천은 쓰지 않는다.
+
+학술지 출판사는 자동 내려받기를 막는 일이 많다(HTTP 403). 그러면 fetch가 멈추고 다른 길을 알려 준다. 먼저 같은 그림이 있는 공개본(arXiv, 저자나 기관의 페이지, PubMed Central)을 찾는다. 없으면 브라우저로 받아 저장소 밖(run의 `source/reference/`)에 두고 `fetch <run> <받은 파일> --url <받은 주소> [--page N]`으로 들인다. 매니페스트의 `url`에는 받은 주소가 적힌다.
+
+**`images/considered.yaml`:** 본문이 이미 인용하는 자료(논문, 공식 블로그)에서 보고 쓰지 않은 이미지를 `page`, `what`, `why`(쓰지 않은 까닭)로 적는다. 장식 사진을 고르지 않았다는 기록이다. 매니페스트가 있는데 이 파일이 없으면 경고하고, 칸이 빠진 항목은 막는다.
+
+**재배포:** 핸드아웃은 공개하지 않는다. `redistribute`가 `yes`가 아닌 그림도 쓰고, 캡션 출처 뒤에 라이선스와 "재배포 불가"나 "재배포 미확인"이 보인다. 빌드는 막거나 경고하지 않는다.
 
 `bash media/md.sh images <run>`이 파일마다 sha256과 크기를 적고, 모음 그림(`work/images-N.png`)과 격자 그림(`work/grid/`)을 만든다. 파일이 바뀌면 sha256이 어긋나 빌드가 막는다. 매니페스트에 없는 파일이 `images/`에 있으면 경고한다.
 
@@ -168,4 +225,29 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
   - `[images]`: 매니페스트의 칸(`shows`, `matches_claim` 포함), 날짜 꼴, 파일과 sha256, 자른 범위의 해상도(700 px 미만 실패, 1000 px 미만 경고), 쓰지 않은 이미지(경고), 캡션에 직접 쓴 출처, `shows`에 없는 캡션 낱말(경고), 숫자를 읽지 않은 도표 포인터(경고)
   - `[speakers]`(공식 녹취록이 있을 때): 차례별 화자 대조, 공식 녹취록이 밝힌 `uncertain` 차례
   - `[official]`: `work/official-only.md`의 빈 `use:` 칸, 정하지 않은 `official-diff`(경고)
-  - `[text]`(쓰기 검사): 대화 중계("~가 묻자 ~가 답했다"), 기록 없는 태도(웃으며, 농담), 절의 `src`에서 말하지 않은 사람의 이름, 차례 범위(`src`, `omit`, `cut`), `causes.md`의 빈 `source:`, `glossary.yaml`의 피할 꼴. 경고: 프롤로그와 본문, 막 리드와 절 리드, 리드와 인용, 다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다(15줄 넘게)
+  - `[text]`(쓰기 검사): 대화 중계("~가 묻자 ~가 답했다", "X의 답은"), 진행자 줄 바로 뒤의 출연자 답 줄(경고), 기록 없는 태도(웃으며, 농담), 절의 `src`에서 말하지 않은 사람의 이름, 차례 범위(`src`, `omit`, `cut`), `causes.md`의 빈 `source:`, `glossary.yaml`의 피할 꼴과 괄호 밖 원어, `hedges.md`의 빈 `use:`, 인용 원문에 든 문맥 교정의 빈 `heard:`, 진행자가 출연자의 말을 되짚은 차례("you said …")를 진행자의 말로 쓴 줄, 리드를 되풀이하는 첫 포스트, 질문 둘 이상을 답하는 절(`join` 없이), `calc.py`의 출처 없는 `assert`
+  - 경고: 말한 사람 표시가 많은 절(본문 줄의 30% 넘게, 세 줄 이상)과 한 포스트에서 두 번, 같은 말 다섯 번, 막 리드가 가리키지 않는 절, 프롤로그와 본문·리드와 인용·다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다, 원문의 "or"를 둘 다 참으로 옮긴 인용, 세게 옮긴 말(`cues.yaml`의 `strength`), 그 절 차례에 없는 숫자, 포인터 해설 없는 그림(`no_pointers` 없이), `matches_claim`에 절 번호 없음, 좁은 도표, 말의 30% 넘게 한 출연자의 인용 없음, 페이지가 홀로 한 줄에 떼어 놓을 조각(약어 마침표, 계승 기호), 재배포할 수 없는 그림
+  - 렌더: 아래 30% 넘게 빈 쪽(`blank_page`, 마지막 쪽 빼고)을 경고하고, 40%가 넘으면(`blank_page_fail`) 렌더 검사가 실패한다. 그림이나 막 머리가 다음 쪽으로 밀린 자리다. 그림을 다음 포스트 뒤로 옮기거나, 폭을 줄이거나, 앞 글을 줄인다.
+  - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: 말하거나 생각하는 동사로 끝나는 줄이 본문의 6%를 넘음(`claim_verb_share`), 한 사람의 이름이 본문 줄의 12%를 넘음(`name_share`), "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장이 없음.
+
+## 9. 말의 신호: `media/cues.yaml`과 `doc/cues.yaml`
+
+쓰기 검사가 쓰는 낱말 목록과 문턱값은 코드에 박지 않고 `media/cues.yaml`에 둔다. 목록은 특정 회차의 말이 아니라 언어의 일반 표지다. 각 키에 무엇을 잡으려는지 주석이 있다.
+
+- `speech.en`, `speech.ko`: 녹취(말)의 신호. 차례 글자의 3분의 1 이상이 한글이면 `ko`를 쓴다. `hedge`(유보), `relay_other`(다른 사람의 말을 전함), `relay_listener`(진행자가 출연자의 말을 되짚음), `either`("or").
+- `page`: 한국어 페이지의 신호. `narration`, `answer`, `narration_noun`(중계), `host_lead`, `attitude`(태도), `claim_verb`, `attrib_verb`(말한 사람 표시), `relayed`(옮긴 말임을 밝힘), `either`, `soft`(누그러뜨리는 말).
+- `strength`: 원문의 약한 말과 그것을 세게 옮긴 한국어 쌍(`{said, strong, advice, body}`). 인용에서 보고, `body: true`면 그 말을 한 절의 본문도 본다. 기본 쌍은 하나(누그러뜨린 강도 "pretty", "quite", "a bit"을 "정말", "매우"로 옮김)다. 회차마다 자주 세지는 말은 run이 더한다.
+- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_share`, `name_share`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`). 각 값의 목적이 주석에 있다.
+
+run의 `doc/cues.yaml`은 같은 꼴로 쓰고, 목록은 기본 목록에 더해지고 `limits`는 바꿔 끼운다. 그 녹음에서만 쓰는 말버릇이나 번역 쌍은 run에 둔다. 여러 run에서 같은 신호가 필요하면 `media/cues.yaml`로 올리고 주석에 목적을 쓴다.
+
+```
+# doc/cues.yaml
+speech:
+  en:
+    hedge: ["\\bballpark\\b"]
+strength:
+  - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder than 격분; write 언짢아했다"}
+limits:
+  claim_verbs: 20
+```

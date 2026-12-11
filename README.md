@@ -42,10 +42,12 @@ bash pipeline/hd.sh check runs/r01      # ALL GATES PASS
 - `WRITE.md`: 작성 절차(ingest → 회차 확인과 화자 → 녹취 읽기 → 뼈대 → 이미지 모으기 → 검산 → 원고 → 다시 읽기 → 렌더 → 쪽 보기 → 보고)
 - `STYLE.md`: lecture/STYLE.md와 다른 점(주제 구간으로 짠 막, 설명문과 인용, 화자 표시, 밖에서 모아 오는 이미지)
 - `FORMAT.md`: run 폴더, `speakers.yaml`, `asr.yaml`, 인용 블록, 이미지 매니페스트, 빌드가 막는 것
-- `md.py`, `md.sh`: 도구(ingest, turns, fetch, images, crop, sheet, build, render, check, metrics)
+- `md.py`, `md.sh`: 도구(transcribe, ingest, turns, voice, fetch, images, crop, sheet, build, render, check, metrics)
+- `cues.yaml`: 쓰기 검사가 쓰는 말의 신호(영어와 한국어의 유보, 전하는 말, 중계 표현)와 문턱값. run의 `doc/cues.yaml`이 더하거나 바꾼다
+- `voice.py`: 선택 기능. 녹음의 목소리로 화자 경계를 확인한다(resemblyzer, 키 없음)
 - `media.css`: 인용 블록과 출연자 목록 양식
 
-빌드가 더하는 검사: 화자 표시와 근거, 공식 녹취록과의 대조(차례별 화자, ASR이 놓친 말, 갈리는 이름), ASR 교정표와 페이지에 남은 ASR 표기, 인용(녹취와 공식 녹취록의 그 자리에 같은 순서로 있는가, 화자, 전하는 말, 수), 차례 범위(절 `src`, `omit`, `cut`), 쓰기(대화 중계, 기록 없는 태도, 출처 없는 까닭, 용어표, 되풀이), 이미지 매니페스트(보이는 것과 주장의 대응, 출처, 소유자, 라이선스, 받은 날, sha256, 해상도).
+빌드가 더하는 검사: 화자 표시와 근거, 공식 녹취록과의 대조(차례별 화자, ASR이 놓친 말, 갈리는 이름), ASR 교정표와 페이지에 남은 ASR 표기, 인용(녹취와 공식 녹취록의 그 자리에 같은 순서로 있는가, 화자, 전하는 말, 수), 차례 범위(절 `src`, `omit`, `cut`), 쓰기(대화 중계, 기록 없는 태도, 출처 없는 까닭, 유보, 말한 사람 표시의 밀도, 진행자가 되짚은 말, 용어표, 되풀이, 한 절 한 주제), 문맥으로만 고친 ASR, 한 인식기만 들은 숫자, 인용의 종류, 막마다의 그림 계획, 이미지 매니페스트(보이는 것과 주장의 대응, 출처, 소유자, 라이선스, 재배포 표시, 받은 날, sha256, 해상도, 고르지 않은 이미지). 공식 녹취록이 없으면 그 대조는 건너뛴다.
 
 ### 설치와 실행
 
@@ -60,7 +62,13 @@ bash media/md.sh render runs/m01
 bash media/md.sh check runs/m01      # ALL GATES PASS
 ```
 
-녹취는 ASR 앱이 내보낸 텍스트로, 한 차례가 `<화자 표시> <시각>` 줄로 시작한다(`Speaker 1 00:48`). 모아 온 이미지와 녹취, 결과물은 작업 폴더에만 둔다.
+녹음이나 영상만 있으면 `transcribe`가 음성 인식(Soniox, 화자 분리)으로 녹취를 만든다. 키는 환경 변수 `SONIOX_API_KEY`로 주고, yt-dlp(`uvx`), ffmpeg, Node.js가 필요하다.
+
+```bash
+SONIOX_API_KEY=… bash media/md.sh transcribe runs/m01 "<영상 URL 또는 녹음 파일>" --lang en
+```
+
+이미 있는 녹취는 둘 중 하나로 들인다. ASR 앱이 내보낸 텍스트(한 차례가 `<화자 표시> <시각>` 줄로 시작한다. `Speaker 1 00:48`, `참석자 2 03:10`)나 자막(WebVTT, SRT, 시각 목록. 화자 표시가 없는 자동 자막도 된다)이다. 말은 영어나 한국어다. 공식 녹취록은 있으면 쓰고 없어도 된다. 화자 표시가 없는 자막은 작성자가 차례 경계와 화자를 정하고(`speakers.yaml`의 `assign`, `ingest --cuts`), 녹음이 있으면 `voice`로 확인한다. 선택 기능 `voice`에는 ffmpeg가 필요하다. 모아 온 이미지와 녹취, 녹음, 결과물은 작업 폴더에만 둔다.
 
 ## 판 번호
 
