@@ -187,7 +187,7 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
   ```
 
   빌드가 경고한다: 본문 네 줄 이상인 절에 항목이 없음, `mechanism:`이나 `source:`가 빔, `where:`의 구절이 그 절의 본문·note·캡션에 없음, 출처가 일반 지식인데 장치나 고유한 이름을 말함(그 장치의 논문이 필요하다).
-- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`neural network` 안의 `network`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다. `avoid`는 정규식이고 부분 일치다('프로테오믹'은 '프로테오믹스' 안에서도 걸린다. `프로테오믹(?!스)`처럼 쓴다). 고유한 이름(프로그램, 임무, 기관)은 `proper: true`를 달면 처음 나온 자리에 원어 괄호가 있는지, 약어는 `expand: <풀어 쓴 말>`이 처음 자리 가까이에 있는지 본다. 라틴 문자로 쓰는 이름은 `ko_reading`(예: `{term: Spirit, use: Spirit, ko_reading: 스피릿}`)으로 읽는 법을 주면 빌드가 뒤의 조사(과/와, 은/는)를 맞춰 본다. 한국어로 굳은 말(로버, 착륙선)을 피하고 라틴 문자를 `use`로 고르면 경고한다. 금지어 목록이 막으면 `doc/cues.yaml`의 `allow`로 풀고, 그래도 원어를 쓰려면 `why:`를 단다.
+- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`neural network` 안의 `network`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다. `avoid`는 정규식이고 부분 일치다('프로테오믹'은 '프로테오믹스' 안에서도 걸린다. `프로테오믹(?!스)`처럼 쓴다). 고유한 이름(프로그램, 임무, 기관)은 `proper: true`를 달면 처음 나온 자리에 원어 괄호가 있는지, 약어는 `expand: <풀어 쓴 말>`이 처음 자리 가까이에 있는지 본다. 라틴 문자로 쓰는 이름은 `ko_reading`(예: `{term: Spirit, use: Spirit, ko_reading: 스피릿}`)으로 읽는 법을 주면 빌드가 뒤의 조사(과/와, 은/는)를 맞춰 본다. `ko_reading`이 없으면 약어는 글자 이름의 표준 읽기(PCR → 피시아르)로 조사를 맞춘다. 말한 사람이 다르게 읽으면(피씨알) `ko_reading`을 준다. `proper: true`여도 한국어로 굳은 꼴이 있으면 `use`는 한국어로 쓰고 원어는 처음 한 번 괄호에 둔다. 한국어로 굳은 말(로버, 착륙선)을 피하고 라틴 문자를 `use`로 고르면 경고한다. 금지어 목록이 막으면 `doc/cues.yaml`의 `allow`로 풀고, 그래도 원어를 쓰려면 `why:`를 단다.
 
   ```
   - {term: inference, use: 추론, avoid: ["인퍼런스"]}
@@ -263,7 +263,7 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 
 ## 8. 빌드가 하는 검사
 
-- **lecture에서 그대로 쓰는 것:** 원고 꼴, 리드, 막 속성(`src`, `summary`), 차례 범위(모든 차례가 어느 막이나 `omit`에), 굵은 글씨, 줄과 라벨, 출처와 구조를 주어로 세운 문장, 원천 용어의 번역어(기본 목록과 `terms.yaml`), 번역투·AI 말투, 금지 장치, 수식, 그림 좌표, 다시 꺾이는 줄, 검산, 경고 전부(목차 예고 길잡이, 근접 중복, 정의 과다, 거의 빈 쪽 등).
+- **lecture에서 그대로 쓰는 것:** 원고 꼴, 리드, 막 속성(`src`, `summary`), 차례 범위(모든 차례가 어느 막이나 `omit`에), 굵은 글씨, 줄과 라벨, 출처와 구조를 주어로 세운 문장, 원천 용어의 번역어(`terms.yaml`의 `calque:`만. lecture의 기본 목록은 한 과목의 용어라 쓰지 않는다), 번역투·AI 말투, 금지 장치, 수식, 그림 좌표, 다시 꺾이는 줄, 검산, 경고 전부(목차 예고 길잡이, 근접 중복, 정의 과다, 거의 빈 쪽 등).
 - **빼는 것:** 교안 관련 검사(캡션 쪽 번호 대조, `deck`/`decks`, 막 `pages`, 절 `pg`/`en`), 슬라이드 글줄을 끊는 자르기 경고.
 - **더하는 것:**
   - `[speakers]`: 모든 화자 표시가 사람에게 이어졌는가, 사람마다 이름·한글 이름·역할·소개·근거가 있는가, 출연자가 한 명 이상인가, `fixes`의 차례와 `from`/`to` 말이 녹취에 있는가
@@ -291,6 +291,11 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
   - 숫자(새로): 말로 읽은 숫자("a couple", "a dozen", "half"), 이름과 지수 속 숫자(A-380, H2O, 3D, cm³)는 세지 않음, `calc.py`가 산술로 낸 숫자는 확인하지 않음, 둘째 인식기는 그 숫자를 말한 때의 ±6초만 봄, `unverified:`는 경고.
   - 프롤로그의 비교 카드는 media에서 고를 수 있다(lecture에서는 막는다).
   - note의 사실(새로): note의 숫자·연도가 그 출처(URL, 사이트, "저자 외")에 대해 `notes.md`에 따옴표로 남긴 원문 조각에 없음, 출처 없이 숫자를 댄 note, 원문 조각을 남기지 않은 출처. note가 바로잡는 줄(`page.correction`)을 본문이 말한 사람 없이 사실로 씀(기록 충돌). 말한 사람이 전한 기록(결정, 서명, 발견, 날짜: `speech.*.record`)을 본문이 확인 없이 씀(`claims.md`, `check: verified <URL>`로 닫는다). `work/refs.md`에 없는 DOI, mismatch인 DOI.
+  - note와 출처(새로): note가 사이트 이름만 대도(`(example.org)`) `notes.md`의 그 사이트 URL 줄과 맞춘다. `notes.md`의 그 출처 줄에 적힌 서지 연도(`(저자 외, 학술지 권, 1965)`)도 근거로 친다. 숫자는 맞아도 note가 조각보다 센 말("첫", "시작", "모든", "유일", "가장", "입증")을 쓰면 경고한다(`note_strength`).
+  - 진행자의 말(새로): 짝지은 원문 문장이 진행자의 차례이고 그것이 전하는 말, 짐작, 견해인데 본문이 진행자를 밝히지 않고 사실로 쓰면 `claims.md`가 잡는다.
+  - 막 리드(새로): 막 리드와 `summary`가 그 막 절의 절반 넘게를 전혀 건드리지 않으면 경고한다. 절 제목을 늘어놓으라는 뜻이 아니다(목차를 알리는 길잡이는 따로 경고한다). 막이 답하는 것을 절들이 쓰는 말로 쓴다.
+  - 번호 상자(새로): 밝은 바탕의 그림(PDF 쪽이 아닌 래스터)에서도 상자 가장자리가 글자나 짧은 표시를 가르면 어느 변 어디인지 경고한다. 크기가 모자라는 그림은 매니페스트에 `no_larger: <찾아본 곳>`을 쓰면 해상도 경고를 닫는다.
+  - 오탐 줄임(새로): "…였다면 요즘은"처럼 대조로 쓴 "다면"은 조건으로 보지 않는다. 비유 문장(`page.analogy`)은 `causes.md`에서 원인 접속어를 요구하지 않고, 한국어 낱말은 받침을 뺀 앞 두 음절로도 맞춘다(낚시 / 낚싯찌). note와 본문에서 쉼표로 이은 짧은 항목(이름 나열)은 줄을 나누지 않는다(`comma_piece_em`).
   - 틀이 된 장치(새로): 인용 수 상한 0.7/절(막음), 같은 꼴의 `why:`, 절의 40% 넘게 단 `join`(`join_share`), 프롤로그 카드와 리드의 되풀이, 구체 장면 없는 프롤로그 첫 포스트, 문서 자신을 말하는 줄(`page.meta_doc`: "이 문서는", "회색 설명"), `proper: true` 이름의 원어.
   - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장도, 메커니즘을 푸는 줄도, 까닭을 말하는 인용도 없음.
 
@@ -306,7 +311,7 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 - `speech.*.hearsay`: 남의 말을 전하거나 기억에 기댄 말("~다고 하고요", "~라고들 하는", "사람들이 얘기하는", "제 기억으로"). 유보(`hedge`)로도 센다. 본문이 그것을 사실이나 말한 사람 자신의 어림으로 쓰면 `claims.md`가 잡는다. `speech.*.assent`: 진행자의 요약 뒤 짧은 수긍("네, 그런 것 같습니다"). 그 요약을 출연자의 주장으로 쓴 줄을 잡는다. `page.generalisation`: 헤드라인과 리드의 일반화("가장 많이", "대부분"). `page.diagram`: 설명하는 그림(도식, 구조, 도표)을 찾은 기록의 낱말.
 - `speech.*.record`: 말한 사람이 전한 기록(결정했다, 서명했다, 찾았다). `page.correction`: note가 바로잡는 표지. `page.meta_doc`: 문서 자신을 말하는 줄. `page.view_verb`: 견해의 동사(이름 비율에서 빼는 줄).
 - `speech.*.controversy`, `page.controversy`: 논쟁을 말하는 표지. `page.plan`: 계획·예측(오래된 녹음의 `since` 검사). `page.false_colour`: 매니페스트의 가색 표시. `page.cleft`: 귀속 틀. `page.guideline`: 작성 지침 낱말. `page.mechanism`: 메커니즘을 푸는 줄("~면 ~진다", "므로")로, "왜" 리드를 푼다.
-- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_post`, `cleft_max`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `follow_up_words`, `quote_per_section`, `why_template`, `join_share`, `ko_pair_score`, `assent_words`, `since_stale_days`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
+- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_post`, `cleft_max`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `follow_up_words`, `quote_per_section`, `why_template`, `join_share`, `ko_pair_score`, `assent_words`, `since_stale_days`, `comma_piece_em`, `comma_join_em`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
 
 run의 `doc/cues.yaml`은 같은 꼴로 쓰고, 목록은 기본 목록에 더해지고 `limits`는 바꿔 끼운다. 그 녹음에서만 쓰는 말버릇이나 번역 쌍은 run에 둔다. 여러 run에서 같은 신호가 필요하면 `media/cues.yaml`로 올리고 주석에 목적을 쓴다.
 

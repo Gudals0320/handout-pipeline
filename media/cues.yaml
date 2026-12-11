@@ -68,7 +68,7 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "(?:ㄹ|을|될|할) (?:거|것)(?:예요|입니다|이다|야)"
       - "겠(?:어|습니다|지|죠)"
     condition:     # '하면' runs through Korean speech as a connective; only the conditional forms that carry weight
-      - "(?:다|라|이라|한다|된다|있다|없다)면(?=[\\s,]|$)"
+      - "(?:다|라|이라|한다|된다|있다|없다)면(?=[\\s,]|$)(?!.{0,40}(?:요즘|요새|지금은|이제는|반면|오늘날))"   # '…였다면 요즘은' contrasts
       - "않는 한|경우에만|때만|어야만"
     hedge:          # sentence-final '것 같습니다' is mostly a polite filler: neither a hedge nor a view. Hearsay and memory are hedges
       - "아마"
@@ -137,6 +137,8 @@ page:              # cues in the Korean handout
     - "가장 (?:많|크|길|오래|큰|비싼|어려운|중요)|대부분|언제나|항상|모든 |어디에 쓰|\\b(?:most|always|never|every|all of)\\b"
   hearsay:         # the page marks words passed on from others
     - "(?:다|라)고들|(?:다|라)고 한다|흔히|알려져|업계|통계|기억(?:한다|으로)|어림"
+  analogy:         # a line that explains by likeness (causes.md: no causal word needed)
+    - "비유|빗대|에 견주|처럼 생각|와 같다|과 같다|와 비슷|과 비슷|\\blike a\\b|\\banalog"
   diagram:         # a figure that explains: diagram, structure, data
     - "도식|모식|구조|도표|그래프|단면|그림 ?\\d|[Ff]ig(?:ure)?\\.? ?\\d|diagram|structure|schematic|chart|plot|PDB|SVG|map"
   correction:      # a note that corrects or qualifies a statement (record conflict with an unattributed body line)
@@ -176,6 +178,8 @@ limits:            # warning thresholds; each says what it guards
   since_days: 365            # a recording older than this needs 'since:' in notes.md
   quote_per_section: 0.7     # quotes per section at most (a ceiling, not a target)
   why_template: 3            # quote why: lines that say nearly the same
+  comma_piece_em: 12        # a comma piece narrower than this stays on the line with the next (lists of names)
+  comma_join_em: 40         # ... while the two together fit this width
   assent_words: 8           # a guest's reply this short after a host's summary is assent, not a claim
   since_stale_days: 30       # a 'so far' note older than this needs a fresh look
   join_share: 0.4            # share of sections with join=: more is a routine
@@ -194,3 +198,12 @@ limits:            # warning thresholds; each says what it guards
   nofig_share: 0.5           # share of the used recording in acts with no figure: above it the figures cluster in a few acts
   join_gap_minutes: 10       # host questions this far apart in one section are two topics even with join=
   blank_page_fail: 0.4       # ... and above this share the render fails (a pushed figure or act head left half a page)
+
+# a note may say no more than the words saved from its source: a strong word in the note needs a matching word in the
+# snippet ('the first trial began' when the source says 'one patient started')
+note_strength:
+  - {note: "처음|첫 |최초|시작(?:했|됐|되)", snippet: "(?i)first|initial|began|begin|start|launch|처음|첫|최초|시작", advice: "the source does not say it was the first or the start"}
+  - {note: "모든 |전부(?! 다)", snippet: "(?i)\\ball\\b|every|entire|모든|전부|모두", advice: "the source does not say all"}
+  - {note: "유일|뿐이", snippet: "(?i)\\bonly\\b|sole|unique|유일|뿐", advice: "the source does not say only"}
+  - {note: "가장 (?:많|크|큰|높|먼저|오래)|최초로", snippet: "(?i)\\bmost\\b|largest|biggest|highest|greatest|best|first|가장|최대|최고", advice: "the source does not say most"}
+  - {note: "증명|입증|확인(?:했|됐)", snippet: "(?i)prov|demonstrat|confirm|establish|show|증명|입증|확인", advice: "the source does not say it was shown"}

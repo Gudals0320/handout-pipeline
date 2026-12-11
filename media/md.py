@@ -914,6 +914,38 @@ def _media_lint(text: str):
 
 hd.manuscript_lint = _media_lint
 
+# lecture's calque table is one course's terms (circuit words such as 용량 = capacitance, 버퍼, 경로). A talk can be
+# about anything, so media starts from no default calques; a run lists its own in doc/terms.yaml (calque:).
+hd.SOURCE_TERM_CALQUES = []
+_lecture_load_terms = hd.load_terms
+
+
+def _media_load_terms(run):
+    entries, allows, errs = _lecture_load_terms(run)
+    return entries, allows, [e for e in errs if "matches no default calque" not in e]
+
+
+hd.load_terms = _media_load_terms
+
+_lecture_split_commas = hd._split_commas
+
+
+def _media_split_commas(s: str) -> list[str]:
+    """Commas of a list (names, short items) are not places to break a line: a short piece stays with the next one
+    while the two still fit a narrow line, so 'A, B, C는 …' does not print one name per line."""
+    parts = _lecture_split_commas(s)
+    short, fit = limit("comma_piece_em", 12), limit("comma_join_em", 40)
+    out = []
+    for p in parts:
+        if out and hd._em_width(out[-1]) < short and hd._em_width(out[-1] + " " + p) <= fit:
+            out[-1] = out[-1] + " " + p
+        else:
+            out.append(p)
+    return out
+
+
+hd._split_commas = _media_split_commas
+
 # ================================================================ language cues (media/cues.yaml, doc/cues.yaml)
 
 CUES_FILE = HERE / "cues.yaml"
@@ -966,6 +998,7 @@ def load_cues(run: Path | None = None) -> list[str]:
                                  str(e.get("advice") or f"'{e['said']}' is weaker than the Korean word")))
     CUES["limits"] = base["limits"]
     CUES["allow"] = base["allow"]
+    CUES["note_strength"] = [e for e in base.get("note_strength") or [] if isinstance(e, dict) and e.get("note") and e.get("snippet")]
     g = globals()
     for name, key in (("ASK_RE", "narration"), ("ANSWER_RE", "answer"), ("ATTITUDE_RE", "attitude"),
                       ("CLAIM_VERB_RE", "claim_verb"), ("NARR2_RE", "narration_noun")):
@@ -1589,8 +1622,9 @@ def image_gates(run: Path, figs: dict, imgs: dict) -> tuple[list[str], list[str]
         cw = w * (f["box"][2] - f["box"][0]) / 100
         if cw < MIN_W:
             errs.append(f"figure {name}: the crop is {cw:.0f} px wide (at least {MIN_W}): find a larger copy of the image")
-        elif cw < GOOD_W:
-            warns.append(f"figure {name}: the crop is {cw:.0f} px wide; under {GOOD_W} px it may look soft in print")
+        elif cw < GOOD_W and not str((imgs.get(f.get("image")) or {}).get("no_larger") or "").strip():
+            warns.append(f"figure {name}: the crop is {cw:.0f} px wide; under {GOOD_W} px it may look soft in print "
+                         "(find a larger copy, or write in the manifest 'no_larger: <where you looked>')")
     for k in sorted(set(imgs) - used):
         warns.append(f"images/{k} is in the manifest but no figure uses it")
     return errs, warns
@@ -2402,11 +2436,18 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
     for a in doc["acts"]:
         if a["num"] == "00" or not a.get("lead"):
             continue
+        # the act lead says what the act answers; it is not a list of its sections (a list is the roadmap's job,
+        # and a guiding line that announces contents is warned elsewhere). Warn only when it touches under half of them.
         lead_txt = " ".join([a["lead"]["q"]] + a["lead"]["lines"] + [str(a["attrs"].get("summary") or "")])
+        lead_st = _ko_stems(lead_txt) | _anchors(lead_txt, {})
+        missed = []
         for s in a["sections"]:
-            words = [w for w in re.findall(r"[가-힣]{2,}|[A-Za-z][A-Za-z-]{2,}", s["title"]) if len(w) >= 2]
-            if words and not any(w[:2] in lead_txt for w in words):
-                warns.append(f"act {a['num']}: the act lead and summary do not mention section {s['num']} '{s['title']}'")
+            sw = _ko_stems(s["title"] + " " + (s.get("lead") or {}).get("q", "")) | _anchors(s["title"], {})
+            if sw and not (sw & lead_st or any(w[:2] in lead_txt for w in re.findall(r"[가-힣]{2,}", s["title"]))):
+                missed.append(s["num"])
+        if a["sections"] and len(missed) * 2 > len(a["sections"]):
+            warns.append(f"act {a['num']}: the act lead and summary touch none of sections {', '.join(missed)}; say what the act "
+                         "answers in words its sections use (not a list of section titles)")
 
     # 8. images: decorative figures, matches_claim pointing at a section, the considered list
     used_in = {}
@@ -2713,6 +2754,18 @@ KO_JOSA = re.compile(r"(?:으로써|으로서|에서는|에서도|이라는|이�
 KO_VERBAL = re.compile(r"(?:다|요|니다|어요|아요|죠|지요|고|는데|니까|어서|아서|면|지만|으며|하는|되는|하고|해서|했던|하던|된|한|할|될|던)$")
 
 
+def _ko_base(s: str) -> str:
+    """Hangul syllables without their final consonant (낚싯 -> 낚시): a compound's ㅅ and the like."""
+    return "".join(chr(0xAC00 + (ord(c) - 0xAC00) // 28 * 28) if "가" <= c <= "힣" else c for c in s)
+
+
+def _ko_like(a: str, b: str) -> bool:
+    """Two Korean stems that share their first two syllables once final consonants are set aside (낚시 / 낚싯대)."""
+    if not (re.match(r"[가-힣]{2}", a) and re.match(r"[가-힣]{2}", b)):
+        return False
+    return a[0] == b[0] and _ko_base(a[:2]) == _ko_base(b[:2])
+
+
 KO_FILLER = {"그", "이", "저", "뭐", "어", "음", "아", "이제", "인제", "막", "그냥", "뭔가", "그런", "요", "네", "예"}
 
 
@@ -2872,6 +2925,13 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                          "the speaker's own estimate ('~라고들 한다', '~로 기억한다')")
         hosts_ = {pid for pid, x in sp.get("_people", {}).items() if x.get("role") == "host"}
         tw_ = {w for _, _, w in turn_segments(n, toks(correct(by[n]["text"], asr)), sp)}
+        host_names = [nm for nm, pid in names.items() if pid in hosts_]
+        if tw_ and tw_ <= hosts_ and (speech_cue("relay_other", sent).search(sent) or speech_cue("hearsay", sent).search(sent)
+                                       or speech_cue("hedge", sent).search(sent) or speech_cue("claim", sent).search(sent)) \
+                and not any(_has_name(ln, nm) for nm in host_names) and not re.search(r"진행자|host", ln) \
+                and not CUES["page"]["hearsay"].search(ln):
+            notes.append(f"the source sentence is the host's (§{n}: passed on, guessed or a view); the line states it as fact. "
+                         "Give it to the host, verify it (check: verified <URL>), or cut it")
         nxt = by.get(n + 1)
         if tw_ and tw_ <= hosts_ and nxt and len(toks(nxt["text"])) <= limit("assent_words", 8) \
                 and speech_cue("assent", nxt["text"]).search(nxt["text"].strip()):
@@ -3038,9 +3098,12 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             # word forms differ (placement / place, LLM / LLMs): a shared stem of five letters counts
             # and an acronym matches its spelled-out words (LLM / large language models)
             initials = "".join(w[0] for w in re.findall(r"[a-z]+", said.lower()))
-            shared = {w for w in la if any(w == v or (len(w) >= 4 and len(v) >= 4 and w[:5] == v[:5]) for v in sa)
+            shared = {w for w in la if any(w == v or (len(w) >= 4 and len(v) >= 4 and w[:5] == v[:5]) or _ko_like(w, v) for v in sa)
                       or (len(w) >= 3 and w.isalpha() and w.rstrip("s") in initials)} if la else None
-            if not causal or shared == set():
+            analogy = CUES["page"]["analogy"].search(sent)   # an analogy explains by likeness, not by cause
+            if analogy and shared:
+                continue
+            if (not causal and not analogy) or shared == set():
                 why = "says no 'because/so/that's why'" if not causal else f"shares none of {', '.join(sorted(la)[:4])}"
                 warns.append(f"causes.md [{sec}]: the cited turn {', '.join('§' + str(n) for n in nums)} {why}; cite the turn that "
                              f"states this cause, or general knowledge, or cut it: {sent[:50]}")
@@ -3291,14 +3354,17 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     # 29. facts in notes: a note's numbers and years come from a source whose words you saved (notes.md: URL "snippet")
     ntext = (run / "work" / "notes.md").read_text(encoding="utf-8") if (run / "work" / "notes.md").exists() else ""
     def _src_keys(t):
-        """A note's sources: URLs, bare domains (nssdc.gsfc.nasa.gov) and author citations ('Hecht 외', 'Ojha et al.')."""
+        """A note's sources: URLs (and their hosts), bare domains (nssdc.gsfc.nasa.gov) and author citations ('Hecht 외')."""
         keys = [u.rstrip(".,;)") for u in re.findall(r"https?://[^\s)'\"”]+", t)]
+        keys += [re.sub(r"^www\.", "", re.match(r"https?://([^/]+)", u).group(1)) for u in keys if re.match(r"https?://([^/]+)", u)]
         keys += [d for d in re.findall(r"\b(?:[\w-]+\.)+(?:org|gov|com|edu|int|net|io)\b", re.sub(r"https?://\S+", " ", t))]
         keys += [m_.group(1) for m_ in re.finditer(r"\b([A-Z][A-Za-z-]{2,})(?: 외| et al\.?| and [A-Z])", t)]
         return keys
-    snippets = {}
+    snippets, note_snip_ = {}, {}
     for ln in ntext.splitlines():
         sn_ = re.findall(r"[\"“'‘「]([^\"”'’」]{8,})[\"”'’」]", ln)
+        # a bibliographic year on the source's line ('(저자 외, 학술지 권, 1965)', 'Journal 2018') counts too
+        sn_ += [" ".join(re.findall(r"(?<!\d)(?:1[89]|20)\d\d(?:[–-](?:1[89]|20)?\d\d)?(?!\d)", re.sub(r"https?://\S+", " ", ln)))]
         for k in _src_keys(ln):
             snippets.setdefault(k.rstrip("/").lower(), []).extend(sn_)
     for a, s in secs_ + [(a, a) for a in doc["acts"]]:
@@ -3315,6 +3381,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 warns.append(f"{s['num']}: a note gives numbers ({', '.join(sorted(nums)[:4])}) with no source (URL, site or paper): {nt[:50]}")
                 continue
             snip = " ".join(x for k in keys for k2, v in snippets.items() if k2 == k or k2.endswith(k) or k.endswith(k2) for x in v)
+            note_snip_[id(it)] = snip
             if not snip:
                 warns.append(f"{s['num']}: save the source's own words for {keys[0][:60]} in work/notes.md (the source and \"quoted words\" "
                              "on one line) so the note's numbers and dates can be checked against them")
@@ -3324,6 +3391,12 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             if miss_n:
                 warns.append(f"{s['num']}: the note's {', '.join(miss_n[:4])} is not in the words you saved from its source; "
                              f"check the number and the date against the source: {nt[:50]}")
+            for pair in CUES.get("note_strength") or []:
+                mn = re.search(pair["note"], nt)
+                if mn and not re.search(pair["snippet"], snip):
+                    warns.append(f"{s['num']}: the note says '{mn.group(0)}' but the words you saved from its source do not "
+                                 f"({pair.get('advice') or 'say no more than the source'}): {nt[:50]}")
+                    break
 
     # 30. a note that corrects a line the body states as fact: the body line belongs to the speaker (record conflict)
     corr = CUES["page"]["correction"]
@@ -3509,6 +3582,74 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             if cut:
                 warns.append(f"figure {f_.get('name')} box {an.get('n')}: its edge cuts '{' '.join(cut[:4])}'; move the edge into the "
                              "space between words")
+
+    # 43. raster figures: an anno box edge laid across ink (text or lines) on a light figure. A glyph crossing the edge
+    # is dark on the edge and on both sides of it; a box laid in a gap has light pixels just inside or outside.
+    from PIL import Image as _Im
+    for f_ in (figs or {}).values():
+        ip = run / "images" / str(f_.get("image") or "x")
+        if not ip.exists() or (run / "images" / (ip.stem + ".words.json")).exists() or not f_.get("anno"):
+            continue
+        with _Im.open(ip) as im0:
+            g = im0.convert("L")
+            W_, H_ = g.size
+            hist = g.histogram()
+            _rp = im0.convert("RGB").load()
+        if sum(hist[200:]) < 0.6 * W_ * H_:   # a photo or a dark figure: lines over it are not text cuts
+            continue
+
+        def ink(x, y):   # dark, or strongly coloured (red or blue labels)
+            if not (0 <= x < W_ and 0 <= y < H_):
+                return False
+            r_, g_, b_ = _rp[x, y]
+            return (r_ * 299 + g_ * 587 + b_ * 114) // 1000 < 140 or max(r_, g_, b_) - min(r_, g_, b_) > 150
+        glyph = max(8, round(0.025 * W_))   # a letter's height, about; a drawing's band or an axis runs longer
+        for an in f_["anno"]:
+            if not isinstance(an, dict) or len(an.get("box") or []) != 4:
+                continue
+            l, t, r, b = [v / 100 for v in an["box"]]
+            x0, x1, y0, y1 = int(l * (W_ - 1)), int(r * (W_ - 1)), int(t * (H_ - 1)), int(b * (H_ - 1))
+            bw = max(2, round(W_ / 300))   # the drawn edge (2 css px) in image pixels, about
+            stroke = max(4, W_ // 150)     # a letter's stroke is thin
+
+            def cut_at(x, y, dx, dy):
+                """Ink in the drawn band at (x, y) that runs out on both sides within a letter's height (or off the image)."""
+                c = next(((x + k * dx, y + k * dy) for k in range(-bw, bw + 1) if ink(x + k * dx, y + k * dy)), None)
+                if not c:
+                    return False
+                ext = []
+                for sgn in (-1, 1):
+                    k = 1
+                    while k <= glyph and ink(c[0] + sgn * k * dx, c[1] + sgn * k * dy):
+                        k += 1
+                    off = not (0 <= c[0] + sgn * k * dx < W_ and 0 <= c[1] + sgn * k * dy < H_)
+                    ext.append(k if not off else 0)
+                # the mark reaches past the band on at least one side, and stays short on both
+                return max(ext) > bw and max(ext) <= glyph
+
+            def short_runs(flags):
+                runs, k = 0, 0
+                for v in flags + [False]:
+                    if v:
+                        k += 1
+                    else:
+                        runs += 1 if 0 < k <= stroke else 0
+                        k = 0
+                return runs
+            hit_edges = []
+            for nm_e, y in (("top", y0), ("bottom", y1)):
+                fl = [cut_at(x, y, 0, 1) for x in range(x0, x1 + 1)]
+                if short_runs(fl) >= 3:
+                    k0 = fl.index(True)
+                    hit_edges.append(f"{nm_e} edge near x={100 * (x0 + k0) / W_:.0f}%")
+            for nm_e, x in (("left", x0), ("right", x1)):
+                fl = [cut_at(x, y, 1, 0) for y in range(y0, y1 + 1)]
+                if short_runs(fl) >= 3:
+                    k0 = fl.index(True)
+                    hit_edges.append(f"{nm_e} edge near y={100 * (y0 + k0) / H_:.0f}%")
+            if hit_edges:
+                warns.append(f"figure {f_.get('name')} box {an.get('n')}: the {', '.join(hit_edges)} runs through letters or marks "
+                             "of the image; move it into a gap so nothing is cut (look at work/grid/)")
 
     # 12. a crop from a PDF page whose embedded picture is small: the render's pixels are not the picture's
     for f_ in (figs or {}).values():

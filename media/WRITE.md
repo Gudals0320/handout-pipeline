@@ -92,7 +92,7 @@ STYLE.md 7절의 기준으로 고른다.
 - 절마다 바닥부터 쓴다. 대화가 전제로 깔고 지나간 개념(예: placement가 무엇을 놓는 일인가)을 먼저 풀어 준다.
 - 주장에는 말한 사람을, 사실에는 근거를 붙인다.
 - 인용은 `work/turns.md`에서 그 차례의 말을 그대로 복사해 `en:`에 넣고, 한국어를 그 말에서 옮긴다. 한국어부터 쓰고 원문을 찾지 않는다.
-- 자주 빌드하고(`bash media/md.sh build runs/m01`) 실패 메시지를 읽고 고친다.
+- 자주 빌드하고(`bash media/md.sh build runs/m01`) 실패 메시지를 읽고 고친다. 명령은 저장소(또는 그 사본) 맨 위 폴더에서 친다. 다른 곳에 둔 사본이면 그 사본의 `media/md.sh` 경로로 친다.
 - 경고는 고칠 일의 목록이지 맞출 숫자가 아니다. 한 경고를 없애려고 쓴 해법이 다른 실패를 만들지 않는지 본다: 이름을 지우면 견해가 사실이 되고(`work/claims.md`), 절을 쪼개면 안건 목록이 되고(분량 경고), 유보 칸을 채우려고 "'아마'라는 단서를 단다"를 쓰면 메타 문장이 된다. 빌드는 이런 짝을 함께 경고한다(FORMAT.md 8절).
 - 빌드가 만든 `work/claims.md`의 `check:`(고치지 않은 짝의 까닭), `work/causes.md`의 `source:`, `work/hedges.md`의 `use:`, `work/asr-review.md`의 `heard:`, `work/numbers.md`의 `confirmed:`, (공식 녹취록이 있으면) `work/official-only.md`의 `use:` 칸을 채운다. 출처를 댈 수 없는 까닭은 문장을 지운다(FORMAT.md 2–4절).
 
