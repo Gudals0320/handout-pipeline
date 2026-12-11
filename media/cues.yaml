@@ -181,6 +181,7 @@ limits:            # warning thresholds; each says what it guards
   review_questions: 2        # reader questions per section in work/review.md
   order_min_pairs: 10        # an act with this many rendered source sentences is tested for turn order
   order_share: 0.85          # ... share of them in the talk's order
+  order_chain_share: 0.75    # ... the outline chain's steps matched to turns: this share in turn order means the chain follows the talk
   order_attrib_chain: 0.3    # ... when the outline's chain itself runs in the talk's order: only dominant narration warns
   order_attrib: 0.15         # ... with this share of its lines naming a speaker: the act retells the talk
   bare_section_share: 0.5    # share of an act's recording in sections without a figure

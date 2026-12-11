@@ -1143,19 +1143,52 @@ def load_speakers(run: Path, man: dict) -> tuple[dict, list[str]]:
     labels = {str(k): str(v) for k, v in (sp.get("labels") or {}).items() if v not in (None, "?", "")}
     # assign: speakers of turns by number, for captions without speaker labels ('?')
     sp["_assign"] = {}
+    turn_label = {t["n"]: t["label"] for t in man.get("sections", [])}
+    weak, voice_res = {}, None
     for e in sp.get("assign") or []:
+        lab_ = e.get("label")
         try:
-            nums = hd.parse_src_ranges(str(e.get("turns") or ""))
+            nums = hd.parse_src_ranges(str(e.get("turns") or "")) if e.get("turns") else \
+                (sorted(n for n, l in turn_label.items() if l == str(lab_)) if lab_ else [])
         except Exception:
             nums = []
-        if not nums or e.get("speaker") not in people or not str(e.get("why") or "").strip():
-            errs.append(f"speakers.yaml assign: each entry is {{turns: '3-5,9', speaker: <person id>, why: <evidence>}}: {str(e)[:60]}")
+        if lab_ is not None:
+            # a label inside a range: only the turns the recognizer gave that label ('Speaker 5' in §17–180)
+            nums = [n for n in nums if turn_label.get(n) == str(lab_)]
+        by_voice = e.get("speaker") == "voice"
+        if not nums or not (by_voice or e.get("speaker") in people) or not str(e.get("why") or "").strip():
+            errs.append(f"speakers.yaml assign: each entry is {{turns: '3-5,9', speaker: <person id>, why: <evidence>}}, "
+                        f"or {{label: 'Speaker 2', turns: '10-80', speaker: <id or voice>, why: …}}: {str(e)[:60]}")
+            continue
+        if by_voice:
+            # each turn to the nearest seeded voice in work/voice-out.json (bash media/md.sh voice), when the margin is clear
+            if voice_res is None:
+                vp_ = run / "work" / "voice-out.json"
+                voice_res = json.loads(vp_.read_text(encoding="utf-8")) if vp_.exists() else {}
+            seeded_ = set(voice_res.get("seeded") or [])
+            if not voice_res or not seeded_:
+                errs.append("speakers.yaml assign speaker: voice needs work/voice-out.json from 'voice' run with voice:/anchor: "
+                            "seeds for each person (an unseeded reference is circular)")
+                continue
+            vt = {r["n"]: r for r in voice_res.get("turns") or []}
+            m_min = float((e.get("margin") if e.get("margin") is not None else None) or 0.05)
+            for n in nums:
+                r_ = vt.get(n) or {}
+                if r_.get("voice") in seeded_ and r_.get("voice") in people and (r_.get("margin") or 0) >= m_min:
+                    weak[n] = r_["voice"]
+            continue
+        if lab_ is not None:
+            for n in nums:
+                weak[n] = e["speaker"]
             continue
         for n in nums:
             if n in sp["_assign"] and sp["_assign"][n] != e["speaker"]:
                 errs.append(f"speakers.yaml assign: turn {n} is given to both {sp['_assign'][n]} and {e['speaker']}; keep one "
                             "(a turn shared by two people is split with fixes: from/to)")
             sp["_assign"][n] = e["speaker"]
+    # label-wide and voice entries yield to entries that name their turns
+    for n, w in weak.items():
+        sp["_assign"].setdefault(n, w)
     lab_turns = {}
     for t in man.get("sections", []):
         lab_turns.setdefault(t["label"], []).append(t["n"])
@@ -2440,7 +2473,9 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
                 for y in first[:3]:
                     if _sim(x, y) >= limit("lead_repeat", 0.55):
                         errs.append(f"{node['num']}: the first post repeats the lead ('{y[:40]}'); start where the lead stops")
-    flat = [(pl, ln) for pl, ln in body if len(ln) >= 20]
+    # a source in parentheses (URL, site) is not the statement: notes citing one page are not one statement
+    flat = [(pl, ln_) for pl, ln_ in ((pl, re.sub(r"\((?:https?://|[^()]*\.[a-z]{2,6}\b)[^()]*\)|https?://\S+", "", ln).strip())
+                                       for pl, ln in body) if len(ln_) >= 20]
     seen_warn = set()
     for i, (pl, ln) in enumerate(flat):
         like = [pl2 for j, (pl2, ln2) in enumerate(flat) if j != i and _sim(ln, ln2) >= 0.5]
@@ -2619,18 +2654,7 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
     if off is None:
         other = second_reading(run, man)
         np_ = run / "work" / "numbers.md"
-        conf = {}
-        if np_.exists():
-            cur = None
-            for ln in np_.read_text(encoding="utf-8").splitlines():
-                m = re.match(r"^- \[[^\]]+\] (.+)$", ln)
-                if m:
-                    cur = m.group(1).strip()
-                elif cur and ln.strip().startswith("confirmed:"):
-                    v = ln.strip()[10:].strip()
-                    if not v.startswith("auto:"):  # the build's own finding is made again each time
-                        conf[cur] = v
-                    cur = None
+        conf = read_confirmed(np_.read_text(encoding="utf-8")) if np_.exists() else {}
         out = ["# 한 인식기만 들은 숫자", "",
                "빌드가 다시 쓴다. 공식 녹취록이 없을 때, 본문과 인용에 쓴 숫자 가운데 그 절의 차례에서 온 것이다.",
                "자동 받아쓰기는 숫자, 단위, 연도를 잘못 듣는다. confirmed: 뒤에 확인한 근거를 적는다:",
@@ -2657,7 +2681,7 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
                             or (len(d2) == 1 and not re.search(re.escape(d) + r"\s?(?:[A-Za-z%°μ]|배|년|개|명|분|초|도|만|억)", clean)):
                         continue
                     n = spoken[d2][0]
-                    key = f"{s['num']} '{d}' (§{n} {short_time(by[n]['start'])}): {l.strip()[:60]}"
+                    key = number_key(s["num"], d, n, short_time(by[n]["start"]), l)
                     if key in seen_k:
                         continue
                     seen_k.add(key)
@@ -2876,6 +2900,69 @@ def _scoped(sent: str, m, common, span: int = 15):
     return m if any(any(c == w or (len(c) > 3 and c in w) for w in after) for c in common) else None
 
 
+def number_key(sec: str, d: str, n: int, at: str, line: str) -> str:
+    """The key of a number in work/numbers.md. The line excerpt is cut and then stripped: a key that ended in a space
+    was written with it but read back without it, so its confirmed: line never matched."""
+    return f"{sec} '{d}' (§{n} {at}): {line.strip()[:60].rstrip()}"
+
+
+def read_confirmed(text: str) -> dict:
+    """work/numbers.md -> {key: confirmed value}; the build's own 'auto:' findings are made again each time."""
+    conf, cur = {}, None
+    for ln in text.splitlines():
+        m = re.match(r"^- \[[^\]]+\] (.+)$", ln)
+        if m:
+            cur = m.group(1).strip()
+        elif cur and ln.strip().startswith("confirmed:"):
+            v = ln.strip()[10:].strip()
+            if not v.startswith("auto:"):
+                conf[cur] = v
+            cur = None
+    return conf
+
+
+def review_quotes(ans: str) -> list[str]:
+    """The quoted parts of a review answer: one quote, or several ('"…" / "…"'); unquoted, the whole answer."""
+    qs = [a or b for a, b in re.findall(r'"([^"]+)"|“([^”]+)”', ans)]
+    return qs or [ans]
+
+
+def measure_conflicts(lines: list[str]) -> list[tuple[str, list[str]]]:
+    """Nouns given two or more decimal values ('규모 7.6', '규모 7.5') that may be one measure stated two ways. Not a
+    conflict: thresholds ('규모 3.0 이상'), values whose own qualifier differs ('기상청 규모 7.6, 모멘트 규모 7.5'),
+    values on lines about different years (different events), or a line that names the scale or definition."""
+    vals = {}
+    for ln in lines:
+        years = frozenset(re.findall(r"(?<!\d)(?:1[0-9]|20)\d\d(?=년|\b)", ln))
+        for m_ in re.finditer(r"(?<![가-힣])(?:([가-힣A-Za-z]{2,})\s)?([가-힣]{2,4}) (\d+\.\d+)(?![\d–-])(\s?(?:이상|이하|미만|초과|부터|까지|안팎))?", ln):
+            if m_.group(4):
+                continue
+            q_ = m_.group(1) or ""
+            if re.search(r"(?:은|는|이|가|을|를|의|에|에서|로|으로|도|와|과|만)$", q_):
+                q_ = ""   # a subject or object word before the noun is not a scale's name
+            old_ = vals.setdefault(m_.group(2), {}).get(m_.group(3))
+            # a value said twice keeps the years of all its lines (one line may name the year, another not)
+            vals[m_.group(2)][m_.group(3)] = (old_[0], old_[1] or q_, old_[2] | years) if old_ else (ln, q_, years)
+    out = []
+    for noun, vv in vals.items():
+        if len(vv) < 2:
+            continue
+        quals = [q for _, q, _ in vv.values()]
+        if all(quals) and len(set(quals)) == len(quals):
+            continue
+        yrs = [y for _, _, y in vv.values()]
+        if all(yrs) and len(set(yrs)) == len(yrs):
+            continue
+        if any(re.search(rf"{noun}[^.]{{0,12}}(?:\(|[A-Za-z]{{1,3}}\b)|척도|기준으로|정의", ln) for ln, _, _ in vv.values()):
+            continue
+        out.append((noun, list(vv)))
+    return out
+
+
+# a site named in words ('영문 위키백과', 'Wikipedia') stands for its domain
+SITE_WORDS = [(r"위키백과|[Ww]ikipedia", "wikipedia.org")]
+
+
 def _src_keys(t):
     """A note's sources: URLs (and their hosts), bare domains (nssdc.gsfc.nasa.gov) and author citations ('Hecht 외')."""
     keys = [u.rstrip(".,;)") for u in re.findall(r"https?://[^\s)'\"”]+", t)]
@@ -2886,7 +2973,25 @@ def _src_keys(t):
     keys += [m_.group(1) for m_ in re.finditer(r"(?<![가-힣])([가-힣]{2,4})(?: 외|·[가-힣]{2,4})", t)]
     # a named journal, agency or outlet with a year ('Nature 2021', 'Reuters 2026-01-21')
     keys += [m_.group(1) for m_ in re.finditer(r"\b([A-Z][A-Za-z&.]{2,}(?: [A-Z][A-Za-z&.]+){0,3}),? (?:19|20)\d\d\b", t)]
+    # an institution's own release or page named in words ('한빛연구원 보도자료', 'Example Institute press release')
+    keys += [m_.group(1) for m_ in re.finditer(r"([가-힣A-Za-z]{2,}(?:연구원|연구소|기상청|[가-힣]{1,4}청|대학교|학회|재단|Institute|Survey|Agency))"
+                                              r"\s?(?:의\s)?(?:보도자료|발표|자료|누리집|press release)", t)]
+    keys += [dom for pat, dom in SITE_WORDS if re.search(pat, t)]
     return keys
+
+
+def snippets_for(keys: list[str], notes_lines: list[tuple[str, list[str]]]) -> list[str]:
+    """Saved source words for a note's source keys. A URL or domain key matches a notes.md line with that URL or
+    domain; a name key ('Geology', 'sciencedaily', '박충선') matches a notes.md line that names it as a word."""
+    out = []
+    for k in keys:
+        k = k.rstrip("/").lower()
+        for ln, sn in notes_lines:
+            lk = [x.rstrip("/").lower() for x in _src_keys(ln)]
+            if any(k2 == k or k2.endswith(k) or k.endswith(k2) for k2 in lk) or \
+                    ("." not in k and "/" not in k and re.search(rf"(?<![\w가-힣]){re.escape(k)}(?![\w가-힣])", ln.lower())):
+                out += sn
+    return out
 
 
 def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None, run: Path,
@@ -3218,6 +3323,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     lat = han = 0
     for ln in [ln for _, ln in hd._body_lines(doc)] + [" ".join(it.get("lines") or []) for a, s in secs_ for it in s["items"]
                                                         if it["type"] in ("note", "figure")]:
+        ln = re.sub(r"https?://\S+|\b10\.\d{4,}/\S+|(?:[a-z0-9-]+\.)+[a-z]{2,6}\b", " ", ln)   # sources are not prose
         lat += len(re.findall(r"[A-Za-z]", ln))
         han += len(re.findall(r"[가-힣]", ln))
     _CTX["latin_share"] = round(lat / max(1, lat + han), 3)
@@ -3424,12 +3530,13 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
 
     # 29. facts in notes: a note's numbers and years come from a source whose words you saved (notes.md: URL "snippet")
     ntext = (run / "work" / "notes.md").read_text(encoding="utf-8") if (run / "work" / "notes.md").exists() else ""
-    snippets, note_snip_ = {}, {}
+    snippets, note_snip_, notes_lines = {}, {}, []
     for ln in ntext.splitlines():
         # quoted words; an apostrophe inside a word (Newton's) is not a quotation mark
         sn_ = re.findall(r"(?<![A-Za-z])[\"“'‘「]((?:[^\"”'’」]|(?<=[A-Za-z])['’](?=[A-Za-z])){8,}?)[\"”'’」](?![A-Za-z])", ln)
         # a bibliographic year on the source's line ('(저자 외, 학술지 권, 1965)', 'Journal 2018') counts too
         sn_ += [" ".join(re.findall(r"(?<!\d)(?:1[89]|20)\d\d(?:[–-](?:1[89]|20)?\d\d)?(?!\d)", re.sub(r"https?://\S+", " ", ln)))]
+        notes_lines.append((ln, sn_))
         for k in _src_keys(ln):
             snippets.setdefault(k.rstrip("/").lower(), []).extend(sn_)
     for a, s in secs_ + [(a, a) for a in doc["acts"]]:
@@ -3442,7 +3549,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 plain = re.sub(r"https?://\S+|\b10\.\d{4,}/\S+|arXiv:?\s?\d+\.\d+|\d+(?:\.\d+)?절|\$[^$]*\$", " ", nt)
                 nums = {x.replace(",", "") for x in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", plain) if len(x.replace(",", "")) >= 2}
                 keys = [k.rstrip("/").lower() for k in _src_keys(nt)] or block_keys
-                snip = " ".join(x for k in keys for k2, v in snippets.items() if k2 == k or k2.endswith(k) or k.endswith(k2) for x in v)
+                snip = " ".join(snippets_for(keys, notes_lines))
                 if snip:
                     note_snip_[id(it)] = (note_snip_.get(id(it), "") + " " + snip).strip()
                 if not nums:
@@ -3455,11 +3562,18 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                                  "on one line) so the note's numbers and dates can be checked against them")
                     continue
                 have = {x.replace(",", "") for x in re.findall(r"\d[\d,]*(?:\.\d+)?", snip)} | set(numbers_in(snip))
-                # a note that corrects the speaker states the spoken value too: a number said in the section's turns is fine
-                if CUES["page"]["correction"].search(nt) or re.search(r"대담|말했|라고 했|라고 말|잘못 말|말실수", nt):
-                    said_n = " ".join(correct(by[n_]["text"], asr) for n_ in s.get("_src") or [] if n_ in by)
-                    have |= {x.replace(",", "") for x in re.findall(r"\d[\d,]*(?:\.\d+)?", said_n)} | set(numbers_in(said_n))
-                miss_n = sorted(n for n in nums if n not in have)
+                # the talk's own numbers: a note that weighs or corrects what the speaker said restates the spoken value
+                said_n = " ".join(correct(by[n_]["text"], asr) for n_ in s.get("_src") or [] if n_ in by)
+                have |= {x.replace(",", "") for x in re.findall(r"\d[\d,]*(?:\.\d+)?", said_n)} | set(numbers_in(said_n))
+                # a unit spelled out ('1,000년에' for /ky, '100만' for million) is a scale word, not a fact
+                scale_ = {x.replace(",", "") for x in re.findall(r"(?<![\d,.])(1(?:,?000)+|10+)(?=\s?(?:년|명|개|km|m)?\s?(?:에|당|마다|분의))", plain)}
+                # a Korean count ('6,000만') against the source's million or billion ('60 Mya', '60 million')
+                snip_v = {float(y) for y in re.findall(r"\d+(?:\.\d+)?", snip.replace(",", ""))}
+                for x, u in re.findall(r"(?<![\d,.])(\d[\d,]*)\s?(만|억)", plain):
+                    v = int(x.replace(",", "")) * (10 ** 4 if u == "만" else 10 ** 8)
+                    if any(abs(y * 10 ** k - v) < 1e-6 * v for y in snip_v for k in (3, 6, 9)):
+                        scale_.add(x.replace(",", ""))
+                miss_n = sorted(n for n in nums if n not in have and n not in scale_)
                 if miss_n:
                     warns.append(f"{s['num']}: the note's {', '.join(miss_n[:4])} is not in the words you saved from its source; "
                                  f"check the number and the date against the source: {nt[:50]}")
@@ -3775,7 +3889,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                     st_turns.append(best[1])
             if len(st_turns) >= 3:
                 chain_inc = sum(1 for x, y in zip(st_turns, st_turns[1:]) if y >= x) / (len(st_turns) - 1)
-        att_min = limit("order_attrib", 0.15) if (chain_inc is None or chain_inc < limit("order_share", 0.85)) \
+        att_min = limit("order_attrib", 0.15) if (chain_inc is None or chain_inc < limit("order_chain_share", 0.75)) \
             else limit("order_attrib_chain", 0.3)
         if inc >= limit("order_share", 0.85) and att >= att_min:
             warns.append(f"act {a['num']}: the body follows the talk's order ({inc:.0%} of {len(seq)} rendered sentences in turn order) "
@@ -3886,12 +4000,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     # 51. one measure, two values in a section: say what each value measures (scale, definition, period)
     for a, s in secs_:
         txt_ = [ln for p in _paras(s) for ln in p] + [x for it in s["items"] if it["type"] == "note" for x in it.get("lines") or []]
-        vals = {}
-        for ln in txt_:
-            for m_ in re.finditer(r"(?<![가-힣])([가-힣]{2,4}) (\d+\.\d+)(?![\d–-])", ln):
-                vals.setdefault(m_.group(1), {}).setdefault(m_.group(2), ln)
-        for noun, vv in vals.items():
-            if len(vv) >= 2 and not any(re.search(rf"{noun}[^.]{{0,12}}(?:\(|[A-Za-z]{{1,3}}\b)|척도|기준으로|정의", ln) for ln in vv.values()):
+        for noun, vv in measure_conflicts(txt_):
                 warns.append(f"section {s['num']}: '{noun}' has {len(vv)} values ({', '.join(list(vv)[:3])}); say what each one "
                              "measures (which scale or definition, which period) or keep one")
 
@@ -4407,9 +4516,12 @@ def review_gates(run: Path, doc: dict) -> list[str]:
             if not ans or re.match(r"(?i)missing|없음", ans):
                 probs.append(f"work/review.md {s['num']}: '{q['q'][:40]}' has no answer on the page; add the mechanism and quote it")
                 continue
-            quoted = " ".join(a or b for a, b in re.findall(r'"([^"]+)"|“([^”]+)”', ans)) or ans
-            if norm(quoted) not in page:
-                probs.append(f"work/review.md {s['num']}: the answer to '{q['q'][:30]}' is not in section {s['num']}: {quoted[:40]}")
+            parts_ = review_quotes(ans)
+            quoted = " ".join(parts_)
+            gone_ = [x for x in parts_ if norm(x) not in page]
+            if gone_:
+                probs.append(f"work/review.md {s['num']}: the answer to '{q['q'][:30]}' quotes words not in section {s['num']} "
+                             f"(each quote is copied from the page): {gone_[0][:40]}")
             elif defn.search(quoted.strip()) and not mech.search(quoted) \
                     and not re.search(r"(?:고|며|어서|아서|해서|[으]?면|므로|니까|때문에|도록|려고)[ ,]", quoted):
                 probs.append(f"work/review.md {s['num']}: the answer to '{q['q'][:30]}' is a definition; the question asks why or how")
@@ -4498,7 +4610,8 @@ def cmd_check(a) -> None:
 def cmd_voice(a) -> None:
     """Optional voice check of the speakers given to turns (media/voice.py, extra packages, no keys):
     writes work/voice.md, listing turns whose voice is nearer another speaker and turn starts where the
-    voice does not change with the label. Advice for the writer; the build does not read it."""
+    voice does not change with the label. The build reads work/voice-out.json only for assign entries with
+    speaker: voice."""
     import shutil
     import subprocess
     run = hd.run_dir(a.run)

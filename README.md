@@ -60,6 +60,7 @@ bash media/md.sh ingest <녹취.txt> runs/m01
 # WRITE.md의 절차대로 doc/speakers.yaml, doc/asr.yaml, images/manifest.yaml, doc/handout.md를 쓴 뒤
 bash media/md.sh render runs/m01
 bash media/md.sh check runs/m01      # ALL GATES PASS
+bash media/test.sh                   # 게이트 불변식 시험(실행 폴더 없이)
 ```
 
 녹음이나 영상만 있으면 `transcribe`가 음성 인식(Soniox, 화자 분리)으로 녹취를 만든다. 키는 환경 변수 `SONIOX_API_KEY`로 주고, yt-dlp(`uvx`), ffmpeg, Node.js가 필요하다.
