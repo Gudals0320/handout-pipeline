@@ -3178,6 +3178,14 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 k, _, v = ln.strip().partition(":")
                 cur[k] = v.strip().strip("'\"")
         have = {e["sec"] for e in ments}
+        planned = [e for e in ments if e["kind"] == "claim"]
+        if ments and not planned and len(secs_) >= 2:
+            errs.append("work/mechanisms.md plans no mechanism at all (every item is none): the floor plan is the point of the "
+                        "step. Write each claim's mechanism at textbook-concept level (what happens and why, no synthesis, "
+                        "reagents or procedures, WRITE.md 3), and keep 'none: <why>' for sections that relay no claim")
+        elif ments and len(planned) * 2 < len([e for e in ments if e["sec"] != "00"]):
+            warns.append(f"work/mechanisms.md plans a mechanism for {len(planned)} of {len(ments)} items; most sections relay "
+                         "claims: plan their mechanisms at textbook-concept level (WRITE.md 3)")
         miss = [s["num"] for a, s in secs_ if s["num"] not in have and sum(len(p) for p in _paras(s)) >= 4]
         if miss:
             warns.append(f"work/mechanisms.md has no line for section(s) {', '.join(miss[:10])}{' …' if len(miss) > 10 else ''}: "
@@ -3418,7 +3426,8 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     ntext = (run / "work" / "notes.md").read_text(encoding="utf-8") if (run / "work" / "notes.md").exists() else ""
     snippets, note_snip_ = {}, {}
     for ln in ntext.splitlines():
-        sn_ = re.findall(r"[\"“'‘「]([^\"”'’」]{8,})[\"”'’」]", ln)
+        # quoted words; an apostrophe inside a word (Newton's) is not a quotation mark
+        sn_ = re.findall(r"(?<![A-Za-z])[\"“'‘「]((?:[^\"”'’」]|(?<=[A-Za-z])['’](?=[A-Za-z])){8,}?)[\"”'’」](?![A-Za-z])", ln)
         # a bibliographic year on the source's line ('(저자 외, 학술지 권, 1965)', 'Journal 2018') counts too
         sn_ += [" ".join(re.findall(r"(?<!\d)(?:1[89]|20)\d\d(?:[–-](?:1[89]|20)?\d\d)?(?!\d)", re.sub(r"https?://\S+", " ", ln)))]
         for k in _src_keys(ln):
@@ -3446,6 +3455,10 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                                  "on one line) so the note's numbers and dates can be checked against them")
                     continue
                 have = {x.replace(",", "") for x in re.findall(r"\d[\d,]*(?:\.\d+)?", snip)} | set(numbers_in(snip))
+                # a note that corrects the speaker states the spoken value too: a number said in the section's turns is fine
+                if CUES["page"]["correction"].search(nt) or re.search(r"대담|말했|라고 했|라고 말|잘못 말|말실수", nt):
+                    said_n = " ".join(correct(by[n_]["text"], asr) for n_ in s.get("_src") or [] if n_ in by)
+                    have |= {x.replace(",", "") for x in re.findall(r"\d[\d,]*(?:\.\d+)?", said_n)} | set(numbers_in(said_n))
                 miss_n = sorted(n for n in nums if n not in have)
                 if miss_n:
                     warns.append(f"{s['num']}: the note's {', '.join(miss_n[:4])} is not in the words you saved from its source; "
@@ -3730,9 +3743,45 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             continue
         inc = sum(1 for x, y in zip(seq, seq[1:]) if y >= x) / (len(seq) - 1)
         att = sum(1 for ln in lines_ if any(_has_name(ln, nm) for nm in names) or CUES["page"]["speaker_ref"].search(ln)) / len(lines_)
-        if inc >= limit("order_share", 0.85) and att >= limit("order_attrib", 0.15):
+        # when the outline's chains for this act already run in the talk's order, following it is the plan, not a
+        # retelling: warn then only when speaker narration dominates
+        chain_inc = None
+        if (run / "work" / "outline.md").exists():
+            otx = (run / "work" / "outline.md").read_text(encoding="utf-8")
+            steps = []
+            olns = otx.splitlines()
+            for s in a["sections"]:
+                # the section's own line: a heading or list item that starts with its number, else any line naming it
+                pat_ = rf"(?<![\d.]){re.escape(s['num'])}(?![\d])"
+                heads = [i for i, x in enumerate(olns) if re.match(rf"\s*(?:#+|[-*])?\s*{pat_}", x)] or \
+                        [i for i, x in enumerate(olns) if re.search(pat_, x)]
+                for i0 in heads:
+                    mm_ = None
+                    for x in olns[i0:i0 + 12]:
+                        if x is not olns[i0] and re.match(r"\s*(?:#+|[-*]\s*\d+\.\d+\b)", x):
+                            break
+                        mm_ = re.search(r"(?:chain|사슬):\s*(.+)", x)
+                        if mm_:
+                            break
+                    if mm_:
+                        steps += [x.strip() for x in re.split(r"→|->", mm_.group(1)) if x.strip()]
+                        break
+            act_sents = [(n_, x) for n_ in a.get("_src") or [] if n_ in by for x in _sentences(correct(by[n_]["text"], asr))]
+            st_turns = []
+            for x in steps:
+                xs = _ko_stems(x) | _anchors(x, {})
+                best = max(((len(xs & (_ko_stems(y) | _anchors(y, {}))), n_) for n_, y in act_sents), default=(0, None))
+                if best[0] >= 2:
+                    st_turns.append(best[1])
+            if len(st_turns) >= 3:
+                chain_inc = sum(1 for x, y in zip(st_turns, st_turns[1:]) if y >= x) / (len(st_turns) - 1)
+        att_min = limit("order_attrib", 0.15) if (chain_inc is None or chain_inc < limit("order_share", 0.85)) \
+            else limit("order_attrib_chain", 0.3)
+        if inc >= limit("order_share", 0.85) and att >= att_min:
             warns.append(f"act {a['num']}: the body follows the talk's order ({inc:.0%} of {len(seq)} rendered sentences in turn order) "
-                         f"and {att:.0%} of its lines name a speaker: it retells the conversation. Rebuild it from the outline's "
+                         f"and {att:.0%} of its lines name a speaker"
+                         + (f" (the outline's chain runs {chain_inc:.0%} in the talk's order)" if chain_inc is not None else "")
+                         + ": it retells the conversation. Rebuild it from the outline's "
                          "question and mechanism chain (WRITE.md 2)")
 
     # 45. the same note sentence in many notes: a stock phrase
@@ -3825,8 +3874,12 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     # 50. a figure candidate turned down for its licence: images may be used inside (redistribute: no)
     seen_c = set()
     for c in consid:
-        if isinstance(c, dict) and c.get("page") and c["page"] not in seen_c and not seen_c.add(c["page"]) and re.search(r"(?i)저작권|라이선스|라이센스|copyright|licen[cs]e|공개본|공개 그림|"
-                                                              r"open access|오픈 액세스|redistribut", str(c.get("why") or "")):
+        why_c = str((c or {}).get("why") or "") if isinstance(c, dict) else ""
+        if re.search(r"(?i)해상도|\bpx\b|resolution|구독|subscription|paywall|403|접근|access|받지 못|못 받", why_c) \
+                and not re.search(r"(?i)저작권|라이선스|라이센스|copyright|licen[cs]e|redistribut|all rights", why_c):
+            continue   # turned down for access or resolution, not for its licence
+        if isinstance(c, dict) and c.get("page") and c["page"] not in seen_c and not seen_c.add(c["page"]) and re.search(r"(?i)저작권|라이선스|라이센스|copyright|licen[cs]e|"
+                                                              r"redistribut|all rights reserved", str(c.get("why") or "")):
             warns.append(f"images/considered.yaml: '{str(c.get('what') or c['page'])[:40]}' was turned down for its licence; an image "
                          "with redistribute: no may still be used in the handout (FORMAT.md 7): fetch it unless something else rules it out")
 
@@ -4120,6 +4173,11 @@ def media_check_slop(html: str) -> None:
 
 
 hd.check_slop = media_check_slop
+
+# a guest is the subject of their own views in a talk handout (STYLE.md 3), named with surname + title ('박 교수는');
+# a bare '교수는' (the lecturer as subject) stays banned
+hd.FORBIDDEN = [(r"교수님|강의자는|(?<![가-힣] )교수는", "name the speaker (surname + title, '박 교수는'); a bare '교수는' hides who")
+                if "교수는" in pat else (pat, why) for pat, why in hd.FORBIDDEN]
 _hd_structure_gates = hd.structure_gates
 
 
