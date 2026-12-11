@@ -19,6 +19,7 @@ Commands
     turns <run>                    the transcript with resolved speakers and ASR corrections -> <run>/work/turns.md
     voice <run> [--audio F]        optional: check the speakers given to turns against the recording's voices
                                    (resemblyzer in a venv of its own, ffmpeg) -> <run>/work/voice.md, cuts-voice.tsv
+    refs <run>                     look up every DOI the run cites at Crossref -> <run>/work/refs.md (title beside the citing line)
     transcribe-check <run>          write work/transcribe-check.md again from source/soniox.json (no Soniox call)
     recheck <run> <MM:SS> [--len S] [--pad S] [--engine soniox|whisper]
                                    recognize a few seconds of the recording again: Soniox without context terms
@@ -421,6 +422,10 @@ def cmd_recheck(a) -> None:
     key = os.environ.get("SONIOX_API_KEY", "").strip()
     if a.engine == "soniox" and not key:
         raise SystemExit("recheck with Soniox needs the environment variable SONIOX_API_KEY (or use --engine whisper)")
+    if not a.lang:   # the run's language: Soniox's language hints, else the transcript's own
+        sj = run / "source" / "soniox.json"
+        hints = (json.loads(sj.read_text(encoding="utf-8")).get("request") or {}).get("language_hints") if sj.exists() else None
+        a.lang = ",".join(hints) if hints else lang_of(" ".join(t["text"] for t in hd.manifest(run)["sections"][:20]))
     audio = Path(a.audio) if a.audio else next((p for p in sorted((run / "source").glob("*"))
                                                  if p.suffix.lower() in (".mp3", ".m4a", ".wav", ".opus", ".webm", ".flac")), None)
     if not audio or not audio.exists():
@@ -675,7 +680,10 @@ def soniox_turns(words: list[dict], soft: int, hard: int) -> list[dict]:
 
 
 def langs_first(s: str) -> str:
-    return (s.split(",")[0].strip() or "en") + ".*"
+    """The original-language caption tracks only ('ko,ko-orig'): 'ko.*' also asks for machine-translated tracks
+    ('ko-en-US'), which the site rate-limits (HTTP 429)."""
+    l = s.split(",")[0].strip() or "en"
+    return f"{l},{l}-orig"
 
 
 def _soniox_run(a, run: Path, src: Path):
@@ -695,7 +703,12 @@ def _soniox_run(a, run: Path, src: Path):
                "--write-info-json", "--write-auto-subs", "--sub-langs", langs_first(a.lang), "--sub-format", "vtt",
                "-o", str(src / "%(id)s.%(ext)s"), a.media]  # the captions stay as a second recognizer for numbers
         print("audio:", " ".join(cmd[:-1]), "<url>")
-        subprocess.run(cmd, check=True)
+        r_ = subprocess.run(cmd)
+        if r_.returncode != 0 and not list(src.glob("*.mp3")):
+            # the captions are optional (a second recognizer): try once more for the audio alone
+            print("warning: yt-dlp failed; retrying without captions")
+            subprocess.run([c for c in cmd if c not in ("--write-auto-subs", "--sub-langs", langs_first(a.lang), "--sub-format", "vtt")],
+                           check=True)
         infos = sorted(src.glob("*.info.json"), key=lambda p: p.stat().st_mtime)
         if infos:
             info = json.loads(infos[-1].read_text(encoding="utf-8"))
@@ -706,9 +719,17 @@ def _soniox_run(a, run: Path, src: Path):
         audio = Path(a.media)
         if not audio.exists():
             raise SystemExit(f"no such audio file: {audio}")
+        side = [p for p in (audio.with_suffix(".info.json"), audio.parent / (audio.stem.split(".")[0] + ".info.json")) if p.exists()]
         if audio.resolve().parent != src.resolve():
             shutil.copy2(audio, src / audio.name)
+            for p in side[:1]:
+                shutil.copy2(p, src / p.name)
             audio = src / audio.name
+        # a downloaded recording: the downloader's info.json (title, channel, description) gives Soniox its context
+        infos = side[:1] or sorted(src.glob("*.info.json"), key=lambda p: p.stat().st_mtime)
+        if infos:
+            info = json.loads(infos[-1].read_text(encoding="utf-8"))
+            print(f"context from {infos[-1].name}")
     title = a.title or info.get("title") or audio.stem
     # context: what the recording is about, the names and terms it will use
     terms = [t.strip() for t in (a.terms or "").split(",") if t.strip()]
@@ -1254,9 +1275,11 @@ def parse_quote(it: dict) -> dict:
             meta.setdefault(mm.group(1), []).append(mm.group(2).strip())
         elif l:
             ko.append(l)
-    en = meta.get("en", []) + meta.get("orig", [])  # orig: the words in the spoken language (en: kept for English)
-    if not ko and len(en) == 1 and lang_of(en[0]) == "ko":
-        ko = [en[0]]  # Korean speech: the original is the line shown
+    orig = meta.get("orig", [])
+    # orig: the words in the spoken language, one line per sentence (joined); en: one line, kept for English
+    en = meta.get("en", []) + ([" ".join(orig)] if orig else [])
+    if not ko and orig and not meta.get("en") and lang_of(" ".join(orig)) == "ko":
+        ko = list(orig)  # Korean speech: the original lines are the lines shown
     return {"head": m, "arg": it["arg"], "ko": ko, "en": en[0] if len(en) == 1 else None, "n_en": len(en),
             "relay": (meta.get("relay") or [""])[0], "why": (meta.get("why") or [""])[0]}
 
@@ -1384,7 +1407,8 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
         if not q["ko"] or len(q["ko"]) > 3:
             errs.append(f"{where}: 1–3 Korean lines (the translated line), then one 'en:' or 'orig:' line")
         if q["n_en"] != 1:
-            errs.append(f"{where}: exactly one 'en:' (or 'orig:') line with the original words")
+            errs.append(f"{where}: the original words are missing or doubled: one 'en:' line, or 'orig:' lines (one per sentence) "
+                        "in the spoken language")
             continue
         if len(q["why"]) < 10:
             errs.append(f"{where}: a 'why:' line (not shown) says why this must be heard in the speaker's own words "
@@ -1393,7 +1417,8 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
             errs.append(f"{where}: no quotation marks inside a quote block (the page adds them)")
         if lang_of(q["en"]) == "ko" and lang_of(" ".join(q["ko"])) != "ko":
             errs.append(f"{where}: the original line is Korean but the shown lines are not")
-        if re.search(r"\d", q["en"]) or re.search(r"\d", " ".join(q["ko"])):
+        if re.search(r"\d(?!\d*\s?(?:상|차|단계|세대|번째|기|호|위))", q["en"]) or \
+                re.search(r"\d(?!\d*\s?(?:상|차|단계|세대|번째|기|호|위))", " ".join(q["ko"])):
             warns.append(f"{where}: a number in a quote; numbers go in the body, a quote carries an attitude or judgement")
         qt = toks(correct(q["en"], asr))
         if len(qt) > QUOTE_MAX_WORDS:
@@ -1455,9 +1480,16 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
             if n2 == t["n"] and a2 < span[1] and span[0] < b2:
                 errs.append(f"{where}: overlaps another quote of turn §{t['n']} ({w2})")
         spans.append((t["n"], span[0], span[1], q["arg"]))
-    limit = max(3, nsec)
-    if count > limit:
-        errs.append(f"{count} quotes; at most one per section on average ({limit} for {nsec} sections): keep the lines worth emphasising")
+    cap = max(3, round(limit("quote_per_section", 0.7) * nsec))
+    if count > cap:
+        errs.append(f"{count} quotes for {nsec} sections: at most {cap} (about {limit('quote_per_section', 0.7)} per section), and that "
+                    "is a ceiling, not a target: keep the lines whose wording matters")
+    whys = [re.sub(r"^\S+:\s*", "", parse_quote(it)["why"]) for _, it in _quote_items(doc)]
+    for i, w in enumerate(whys):
+        alike = [w2 for j, w2 in enumerate(whys) if j != i and _sim(w, w2) >= 0.55]
+        if len(alike) + 1 > limit("why_template", 3):
+            warns.append(f"{len(alike) + 1} quote why: lines say nearly the same ('{w[:40]}'); say what this line adds")
+            break
     for place, k in per_place.items():
         if k > 2:
             errs.append(f"{place}: {k} quotes; at most 2 in one section (or act prologue)")
@@ -1692,6 +1724,10 @@ def official_reports(run: Path, man: dict, asr: list[dict], off: dict, doc: dict
     if p.exists():
         cur = None
         for ln in p.read_text(encoding="utf-8").splitlines():
+            mb = re.match(r"^all \((.+?)\):\s*(\S.*)$", ln.strip())
+            if mb:   # close every slot of one marker with one reason (a speaker's habit)
+                bulk[mb.group(1)] = mb.group(2).strip()
+                continue
             m = re.match(r"^- \[§(\d+)[^\]]*\] (.+)$", ln)
             if m:
                 cur = m.group(2).strip()
@@ -1920,6 +1956,7 @@ def writing_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | N
                         warns.append(f"{s['num']}: the lead gives away the quote '{kq[:30]}…'; let the quote say it")
     seen = {}
     for an, sn, y in body:
+        y = re.sub(r"https?://\S+|doi:\S+|\b10\.\d{4,}/\S+", "", y).strip()   # a shared source is not a shared conclusion
         if len(y) < 25:
             continue
         for (an2, sn2), ys in seen.items():
@@ -2263,7 +2300,7 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
     for a in doc["acts"]:
         used |= set(a.get("_src") or [])
     p = run / "work" / "hedges.md"
-    keep = {}
+    keep, bulk = {}, {}
     if p.exists():
         cur = None
         for ln in p.read_text(encoding="utf-8").splitlines():
@@ -2275,7 +2312,9 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
                 cur = None
     out = ["# 말하는 사람의 유보", "",
            "빌드가 다시 쓴다. 본문이 쓰는 차례에서 출연자가 단 유보다. 각 줄의 use: 뒤에 그 유보를 살린 자리(예: 'kept 3.2: ~로 추산한다')나",
-           "'not used: <그 말을 본문에 쓰지 않음>', 'filler: <말버릇>'을 적는다. 빈 칸이면 빌드가 실패한다. 적어 둔 use:는 다음 빌드에도 남는다.", ""]
+           "'not used: <그 말을 본문에 쓰지 않음>', 'filler: <말버릇>'을 적는다. 빈 칸이면 빌드가 실패한다. 적어 둔 use:는 다음 빌드에도 남는다.",
+           "한 표지가 그 사람의 말버릇이면 맨 위에 'all (<표지>): <까닭>' 한 줄로 그 표지의 칸을 모두 닫는다(다른 줄은 지우지 않는다).", ""]
+    out[2:2] = [f"all ({k}): {v}" for k, v in bulk.items()] + ([""] if bulk else [])
     for n in sorted(used):
         t = by.get(n)
         if not t or not (who_in.get(n, set()) - hosts):
@@ -2284,7 +2323,7 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
         for m in speech_cue("hedge", txt).finditer(txt):
             ctx = txt[max(0, m.start() - 40):m.end() + 50].replace("\n", " ").strip()
             key = f"({m.group(0)}) …{ctx}…"
-            u = keep.get(key, "")
+            u = keep.get(key, "") or (f"all: {bulk[m.group(0)]}" if m.group(0) in bulk else "")
             out += [f"- [§{n} {short_time(t['start'])}] {key}", f"  use: {u}"]
             if not u:
                 errs.append(f"§{n}: hedge '{m.group(0)}' has no use: slot in work/hedges.md (kept where, or why not used)")
@@ -2295,6 +2334,8 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
     for place, it in _quote_items(doc):
         q = parse_quote(it)
         ko = " ".join(q["ko"])
+        if not q["en"]:
+            continue   # quote_gates reports the missing original
         if speech_cue("either", q["en"]).search(q["en"]) and not CUES["page"]["either"].search(ko):
             warns.append(f"quote '{q['arg']}': the original gives alternatives ('or') but the Korean joins both as true; use '-거나'")
         for w in strength_warnings(q["en"], ko):
@@ -2631,6 +2672,25 @@ def _anchors(s: str, gloss: dict) -> set:
     return {w for w in out if w not in ANCHOR_STOP and (len(w) >= 3 or w.isupper() or w.isdigit())}
 
 
+KO_STOP = set("그리고 그래서 그런데 하지만 그러니까 이것 그것 저것 이거 그거 우리 저희 여기 거기 이제 정말 진짜 지금 그냥 이렇게 그렇게 "
+              "어떻게 무엇 뭔가 사람 경우 정도 때문 생각 이런 그런 저런 아주 너무 조금 많이 사실 부분 이번 다음 처음 가장 계속".split())
+KO_JOSA = re.compile(r"(?:으로써|으로서|에서는|에서도|이라는|이라고|으로는|에게서|에서|에게|으로|부터|까지|처럼|보다|이나|에는|에도|와는|과는|"
+                     r"라는|라고|은|는|이|가|을|를|의|에|와|과|도|만|로|나|요)$")
+KO_VERBAL = re.compile(r"(?:다|요|니다|어요|아요|죠|지요|고|는데|니까|어서|아서|면|지만|으며|하는|되는|하고|해서|했던|하던|된|한|할|될|던)$")
+
+
+def _ko_stems(s: str) -> set:
+    """Korean content words, particles off and verb forms dropped, cut to four syllables (compounds vary)."""
+    out = set()
+    for w in re.findall(r"[가-힣]{2,}", s):
+        if KO_VERBAL.search(w) and not KO_JOSA.search(w):
+            continue
+        w2 = KO_JOSA.sub("", w)
+        if len(w2) >= 2 and w2 not in KO_STOP:
+            out.add(w2[:4])
+    return out
+
+
 def _sentences(text: str, size: int = 25) -> list[str]:
     """Sentences; text without punctuation (captions) is cut into overlapping windows of about 'size' words."""
     out = []
@@ -2669,7 +2729,7 @@ def claim_pairs(doc: dict, man: dict, sp: dict, asr: list[dict], run: Path) -> l
             df = {}
             anc = []
             for n, x in sents:
-                aa = _anchors(x, {}) if not ko_src else set()
+                aa = _anchors(x, {}) if not ko_src else (_anchors(x, {}) | _ko_stems(x))
                 anc.append(aa)
                 for w in aa:
                     df[w] = df.get(w, 0) + 1
@@ -2678,11 +2738,13 @@ def claim_pairs(doc: dict, man: dict, sp: dict, asr: list[dict], run: Path) -> l
                     cands = []
                     if ln.startswith("|"):
                         continue
-                    if ko_src:
-                        for (n, x) in sents:
-                            sc = _sim(ln, x)
-                            if sc >= 0.3:
-                                cands.append((sc, n, x, None))
+                    if ko_src:   # shared content words weighted by rarity, as for English (bigram similarity found few pairs)
+                        la = _anchors(ln, {}) | _ko_stems(ln)
+                        for (n, x), aa in zip(sents, anc):
+                            common = la & aa
+                            sc = sum(1 / df[w] for w in common)
+                            if len(common) >= 3 and sc >= limit("ko_pair_score", 1.0):
+                                cands.append((sc, n, x, common))
                     else:
                         la = _anchors(ln, gloss)
                         if not la:
@@ -2748,7 +2810,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
         said_claim = said_cond = None
         for sc, n, sent, common in cands:
             said_claim = next((m for m in list(speech_cue("claim", sent).finditer(sent)) + list(speech_cue("predict", sent).finditer(sent))
-                               if _scoped(sent, m, common)), None)
+                                + list(speech_cue("record", sent).finditer(sent)) if _scoped(sent, m, common)), None)
             said_cond = next((m for m in speech_cue("condition", sent).finditer(sent) if _scoped(sent, m, common)), None)
             if said_claim or said_cond:
                 break
@@ -2759,11 +2821,14 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             or any(any(_has_name(x, nm) for nm in names) and stance.search(x) for x in p[:a0])
         notes = []
         if said_claim and not owned:
-            notes.append(f"'{said_claim.group(0)}': the original is a view or forecast; the line states it as fact")
+            if speech_cue("record", sent).search(said_claim.group(0)):
+                notes.append(f"'{said_claim.group(0)}': the speaker reports a record (who decided, signed, found, when); verify it "
+                             "(check: verified <URL>) or give it to the speaker")
+            else:
+                notes.append(f"'{said_claim.group(0)}': the original is a view or forecast; the line states it as fact")
         if said_cond and not cond_ko.search(ln) and not any(cond_ko.search(x) for x in p[max(0, a0 - 1):a0]):
             notes.append(f"'{said_cond.group(0)}': the original has a condition the line drops")
-        if lang == "en":
-            notes += [w for w in strength_warnings(sent, ln) if not (said_claim and said_claim.group(0) in w)]
+        notes += [w for w in strength_warnings(sent, ln) if not (said_claim and said_claim.group(0) in w)]
         if notes:
             flagged += 1
             who = ", ".join(sorted({w for _, _, w in turn_segments(n, toks(correct(by[n]["text"], asr)), sp)}))
@@ -2916,8 +2981,12 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 continue
             said = " ".join(correct(by[n]["text"], asr) for n in nums)
             causal = speech_cue("cause", said).search(said)
-            la = _anchors(re.sub(r"\d+(?:\.\d+)?절|§\d+", " ", sent), gloss)
+            sent_ = re.sub(r"\d+(?:\.\d+)?절|§\d+", " ", sent)
+            la = _anchors(sent_, gloss)
             sa = _anchors(said, {})
+            if lang_of(said) == "ko":   # Korean turns: compare Korean words and the glossary's Korean forms too
+                la |= _ko_stems(sent_) | {u[:4] for u in gloss if u in sent_}
+                sa |= _ko_stems(said)
             # word forms differ (placement / place, LLM / LLMs): a shared stem of five letters counts
             # and an acronym matches its spelled-out words (LLM / large language models)
             initials = "".join(w[0] for w in re.findall(r"[a-z]+", said.lower()))
@@ -2992,7 +3061,8 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 continue
             use, av = str(e.get("use") or ""), [str(x) for x in (e.get("avoid") or [])]
             ko_av = [x for x in av if re.search(r"[가-힣]", x) and not re.search(r"[?*+()\[\]\\]", x)]
-            if use and not re.search(r"[가-힣]", use) and ko_av and not e.get("why"):
+            if use and not re.search(r"[가-힣]", use) and ko_av and not e.get("why") \
+                    and not re.fullmatch(r"[A-Z0-9][A-Z0-9-]*[A-Z0-9]", use):   # an acronym: its Korean 'avoid' is an ASR form
                 warns.append(f"glossary.yaml '{e.get('term')}': uses the Latin '{use}' and avoids the Korean '{ko_av[0]}'; a settled "
                              "Korean word stays Korean (STYLE.md 5): use it, add it to doc/cues.yaml allow if a banned list "
                              "blocks it, or give why:")
@@ -3027,7 +3097,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                              "'since:' what has happened to the plans, missions, products and predictions it mentions")
             plan = CUES["page"]["plan"]
             for a, s in secs_:
-                hits = [l for p in _paras(s) for l in p if plan.search(l)]
+                hits = [l for p in _paras(s) for l in p if plan.search(l) and not re.search(r"(?:았|었|였|했|됐)다[.]?$", l)]
                 nt = " ".join(" ".join(it.get("lines") or []) for it in s["items"] if it["type"] == "note")
                 if hits and not re.search(r"이후|뒤에|그 뒤|since|지금은|현재|20\d\d년", nt):
                     warns.append(f"section {s['num']}: a plan or prediction from a {rec.year} recording, with no note on what "
@@ -3170,6 +3240,130 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             if word in str(x.get("about") or "") and not re.search(pat, ev, re.I):
                 warns.append(f"speakers.yaml {pid}: about says '{word}' but no evidence line supports it; cite it or drop it")
 
+    # 29. facts in notes: a note's numbers and years come from a source whose words you saved (notes.md: URL "snippet")
+    ntext = (run / "work" / "notes.md").read_text(encoding="utf-8") if (run / "work" / "notes.md").exists() else ""
+    def _src_keys(t):
+        """A note's sources: URLs, bare domains (nssdc.gsfc.nasa.gov) and author citations ('Hecht 외', 'Ojha et al.')."""
+        keys = [u.rstrip(".,;)") for u in re.findall(r"https?://[^\s)'\"”]+", t)]
+        keys += [d for d in re.findall(r"\b(?:[\w-]+\.)+(?:org|gov|com|edu|int|net|io)\b", re.sub(r"https?://\S+", " ", t))]
+        keys += [m_.group(1) for m_ in re.finditer(r"\b([A-Z][A-Za-z-]{2,})(?: 외| et al\.?| and [A-Z])", t)]
+        return keys
+    snippets = {}
+    for ln in ntext.splitlines():
+        sn_ = re.findall(r"[\"“'‘「]([^\"”'’」]{8,})[\"”'’」]", ln)
+        for k in _src_keys(ln):
+            snippets.setdefault(k.rstrip("/").lower(), []).extend(sn_)
+    for a, s in secs_ + [(a, a) for a in doc["acts"]]:
+        for it in s["items"]:
+            if it["type"] != "note":
+                continue
+            nt = " ".join(it.get("lines") or [])
+            plain = re.sub(r"https?://\S+|\b10\.\d{4,}/\S+|arXiv:?\s?\d+\.\d+|\d+(?:\.\d+)?절|\$[^$]*\$", " ", nt)
+            nums = {x.replace(",", "") for x in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", plain) if len(x.replace(",", "")) >= 2}
+            if not nums:
+                continue
+            keys = [k.rstrip("/").lower() for k in _src_keys(nt)]
+            if not keys:
+                warns.append(f"{s['num']}: a note gives numbers ({', '.join(sorted(nums)[:4])}) with no source (URL, site or paper): {nt[:50]}")
+                continue
+            snip = " ".join(x for k in keys for k2, v in snippets.items() if k2 == k or k2.endswith(k) or k.endswith(k2) for x in v)
+            if not snip:
+                warns.append(f"{s['num']}: save the source's own words for {keys[0][:60]} in work/notes.md (the source and \"quoted words\" "
+                             "on one line) so the note's numbers and dates can be checked against them")
+                continue
+            have = {x.replace(",", "") for x in re.findall(r"\d[\d,]*(?:\.\d+)?", snip)} | set(numbers_in(snip))
+            miss_n = sorted(n for n in nums if n not in have)
+            if miss_n:
+                warns.append(f"{s['num']}: the note's {', '.join(miss_n[:4])} is not in the words you saved from its source; "
+                             f"check the number and the date against the source: {nt[:50]}")
+
+    # 30. a note that corrects a line the body states as fact: the body line belongs to the speaker (record conflict)
+    corr = CUES["page"]["correction"]
+    for a, s in secs_:
+        for it in s["items"]:
+            if it["type"] != "note":
+                continue
+            nt = " ".join(it.get("lines") or [])
+            if not corr.search(nt):
+                continue
+            na = _anchors(nt, {}) | _ko_stems(nt)
+            best = max(((len(na & (_anchors(l, {}) | _ko_stems(l))), l) for p in _paras(s) for l in p), default=(0, ""))
+            if best[0] >= 3 and not (stance.search(best[1]) or any(_has_name(best[1], nm) for nm in names)
+                                     or CUES["page"]["speaker_ref"].search(best[1])):
+                warns.append(f"section {s['num']}: the note corrects or qualifies a line the body states as fact; give that line to the "
+                             f"speaker ('~라고 기억한다', '~로 본다') or state the record: {best[1][:50]}")
+
+    # 31. joins and cleft-like routines: a device used in most sections has become a template
+    nj = sum(1 for a, s in secs_ if str(s["attrs"].get("join") or "").strip())
+    if len(secs_) >= 6 and nj / len(secs_) > limit("join_share", 0.4):
+        warns.append(f"{nj} of {len(secs_)} sections carry join=: split the sections whose questions differ, or let short follow-up "
+                     "questions stay in their section without join")
+
+    # 32. the prologue's cards and the act and section leads do not repeat each other
+    cards = [" ".join(it.get("lines") or []) for a in doc["acts"] if a["num"] == "00" for it in a["items"] if it["type"] == "versus"]
+    for c in cards:
+        for cl in [x for x in re.split(r"\n|(?<=[.?])\s", c) if len(x) >= 20]:
+            for a, s in secs_:
+                for x in [(s.get("lead") or {}).get("q", "")] + list((s.get("lead") or {}).get("lines") or []):
+                    if x and _sim(cl, x) >= 0.6:
+                        warns.append(f"the prologue card and section {s['num']}'s lead say the same: '{x[:40]}'; say it once")
+
+    # 33. the prologue opens on a scene: its first post shares concrete words (names, places, numbers) with its turns
+    for a in doc["acts"]:
+        if a["num"] != "00":
+            continue
+        first = next(iter(_paras(a)), [])
+        turns_ = " ".join(by[n]["text"] for n in a.get("_src") or [] if n in by)
+        if first and turns_:
+            fa = _anchors(" ".join(first), {}) | _ko_stems(" ".join(first))
+            ta = _anchors(turns_, {}) | _ko_stems(turns_)
+            if len(fa & ta) < 2:
+                warns.append("prologue: the first post shares no concrete detail with its turns; open on a moment the talk describes "
+                             "(who, what, where), not a general introduction")
+
+    # 34. lines about the document itself (cover, notes, body)
+    meta = CUES["page"]["meta_doc"]
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            for it in node["items"]:
+                if it["type"] in ("intro", "note", "para"):
+                    for l in it.get("lines") or []:
+                        if meta.search(l):
+                            warns.append(f"{node.get('num')}: a line about the document ('{meta.search(l).group(0)}'); say the content: {l[:50]}")
+
+    # 35. proper names: the first mention gives the original (glossary proper: true)
+    if gp_.exists():
+        body_all = "\n".join(ln for _, ln in hd._body_lines(doc))
+        for e in gl_ if isinstance(gl_, list) else []:
+            if isinstance(e, dict) and e.get("proper") and e.get("use") and e.get("term") and str(e["use"]) != str(e["term"]):
+                m = re.search(rf"(?<![A-Za-z가-힣]){re.escape(str(e['use']))}", body_all)
+                if m and str(e["term"]).lower() not in body_all[m.end():m.end() + 80].lower():
+                    warns.append(f"glossary '{e['term']}' (proper): give the original in parentheses where '{e['use']}' first appears")
+            elif isinstance(e, dict) and e.get("proper") and re.fullmatch(r"[A-Z]{2,6}", str(e.get("use") or "")) and e.get("expand"):
+                m = re.search(rf"\b{re.escape(str(e['use']))}\b", body_all)
+                if m and str(e["expand"]).lower()[:12] not in body_all[max(0, m.start() - 80):m.end() + 80].lower():
+                    warns.append(f"glossary '{e['use']}' (proper): spell it out ('{e['expand']}') where it first appears")
+
+    # 36. figures: what each anno box holds, kept scale bars and legends, 'not visible' in matches_claim
+    for f_ in (figs or {}).values():
+        e = (imgs or {}).get(f_.get("image")) or {}
+        for an in f_.get("anno") or []:
+            if isinstance(an, dict) and not str(an.get("inside") or "").strip():
+                warns.append(f"figure {f_.get('name')} box {an.get('n')}: say what the box holds (inside: …) so the pointer can be checked")
+                break
+        box = f_.get("box") or [0, 0, 100, 100]
+        for k in f_.get("keep") or []:
+            if not (box[0] <= k[0] and box[1] <= k[1] and k[2] <= box[2] and k[3] <= box[3]):
+                warns.append(f"figure {f_.get('name')}: the crop cuts a kept part {k} (scale bar, legend); widen the box")
+        if re.search(r"(?i)scale bar|축척|legend|범례|colou?r ?bar|색 막대", str(e.get("shows") or "")) and not f_.get("keep"):
+            warns.append(f"figure {f_.get('name')}: 'shows' lists a scale bar or legend; mark it keep: [l, t, r, b] so the crop keeps it")
+        mc = str(e.get("matches_claim") or "")
+        if re.search(r"(?i)not visible|not shown|보이지 않|안 보|드러나지 않", mc):
+            secn = (re.match(r"\s*([\d.]+)", mc) or [None, ""])[1]
+            if secn not in looked:
+                warns.append(f"figure {f_.get('name')}: matches_claim says the claim is not visible; look for an image that shows it "
+                             f"and list what you looked at in images/considered.yaml with section: {secn or '<N>'}")
+
     # 12. a crop from a PDF page whose embedded picture is small: the render's pixels are not the picture's
     for f_ in (figs or {}).values():
         e = (imgs or {}).get(f_.get("image")) or {}
@@ -3183,6 +3377,17 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
 
     # 11. the planning files: work/notes.md and work/outline.md exist; the outline names each section with the
     # turns its lead stands on (§N) and each act's figure plan (WRITE.md 1–2)
+    dois_ = run_dois(run)
+    if dois_:
+        rp_ = run / "work" / "refs.md"
+        rtxt = rp_.read_text(encoding="utf-8") if rp_.exists() else ""
+        miss_d = [d for d in dois_ if f"- {d}" not in rtxt]
+        if miss_d:
+            warns.append(f"{len(miss_d)} DOI(s) not looked up ({', '.join(miss_d[:3])}): run 'md.sh refs <run>' (work/refs.md)")
+        for blk in re.split(r"\n(?=- 10\.)", rtxt):
+            if re.search(r"verdict: (?!ok)", blk) and "check:" not in blk:
+                warns.append(f"work/refs.md: {blk.splitlines()[0][2:]} — {re.search(r'verdict: (.*)', blk).group(1)}: the DOI points at "
+                             "another paper or none; fix it or add 'check: <why>'")
     if (run / "source" / "soniox.json").exists() and not (run / "work" / "transcribe-check.md").exists():
         warns.append("work/transcribe-check.md is missing: run 'md.sh transcribe-check <run>' and read it (WRITE.md 0)")
     for f_, what in (("notes.md", "the reading notes (WRITE.md 1)"), ("outline.md", "the outline (WRITE.md 2)")):
@@ -3325,6 +3530,8 @@ def caption_gates(doc: dict, figs: dict, imgs: dict) -> list[str]:
                     stem = re.sub(r"(?:은|는|이|가|을|를|의|에|에서|으로|로|와|과|도|만|이다|다|하고|한|된|이고)$", "", w.lower())
                     if len(stem) >= 5 and stem[:5] in stems:
                         continue
+                    if re.match(r"[가-힣]", stem) and (KO_VERBAL.search(w) or any(stem[:3] in x for x in re.findall(r"[가-힣]{2,}", shows))):
+                        continue   # Korean: a verb form, or the word with its particle or ending off
                     if len(stem) >= 2 and stem not in shows and w.lower() not in shows and not re.fullmatch(r"[가-힣]{2}", stem):
                         warns.append(f"figure {it['arg']}: the caption names '{w}', which images/manifest.yaml 'shows' does not list")
                 if f.get("kind") == "chart":
@@ -3723,6 +3930,126 @@ def cmd_images(a) -> None:
         raise SystemExit(1)
 
 
+DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>)\]，,;]+)")
+REF_FILES = ("work/notes.md", "work/mechanisms.md", "work/causes.md", "doc/handout.md", "images/manifest.yaml",
+             "images/considered.yaml", "doc/calc.py")
+
+
+def run_dois(run: Path) -> dict:
+    """DOI -> the lines (file: text) that cite it, from the run's notes, manuscript and image records."""
+    out = {}
+    for f in REF_FILES:
+        p = run / f
+        if p.exists():
+            lines_ = p.read_text(encoding="utf-8").splitlines()
+            for li, ln in enumerate(lines_):
+                for mm in DOI_RE.finditer(ln):
+                    d = re.sub(r"(?:\.pdf|\.full|/full|/pdf|/abstract|v\d+)$", "", mm.group(1).rstrip("."), flags=re.I).lower()
+                    # the words around this DOI (a line may cite several)
+                    win = ln[max(0, mm.start() - 160):mm.end() + 60].strip()
+                    if f.endswith(".yaml"):   # an entry's other fields (what:, credit:) say which paper it is
+                        win += " | " + " ".join(x.strip() for x in lines_[li + 1:li + 4] if not x.startswith("- "))[:300]
+                    out.setdefault(d, []).append(f"{f}: {win}")
+    return out
+
+
+def cmd_refs(a) -> None:
+    """Look each DOI the run cites up at Crossref and set its title, year and first author beside the lines that cite
+    it (work/refs.md). A DOI whose title shares no word with the citing lines and whose author is not named there is
+    marked 'mismatch': the wrong paper, or a typo. The build reads work/refs.md."""
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    run = hd.run_dir(a.run)
+    dois = run_dois(run)
+    out = ["# DOI 확인", "", "md.sh refs가 다시 쓴다. Crossref가 돌려준 제목과 인용한 줄을 나란히 둔다. mismatch는 다른 논문이거나 오타다.",
+           "맞는 것을 확인했으면 그 항목에 'check: <까닭>' 줄을 단다(다음 실행에도 남는다).", ""]
+    old = {}
+    rp = run / "work" / "refs.md"
+    if rp.exists():
+        cur = None
+        for ln in rp.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- (10\.\S+)", ln)
+            if m:
+                cur = m.group(1).lower()
+            elif cur and ln.strip().startswith("check:"):
+                old[cur] = ln.strip()
+    bad = 0
+    for d, cites in sorted(dois.items()):
+        url = "https://api.crossref.org/works/" + urllib.parse.quote(d, safe="/")
+        req = urllib.request.Request(url, headers={"User-Agent": "handout-pipeline-media-refs/0.3 (https://github.com/Gudals0320/handout-pipeline)"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                msg = json.loads(r.read().decode("utf-8"))["message"]
+            title = re.sub(r"\s+", " ", " ".join(msg.get("title") or [""]))
+            years = {((msg.get(k) or {}).get("date-parts") or [[None]])[0][0] for k in ("issued", "published-print", "published-online")}
+            years.discard(None)
+            year = min(years) if years else None
+            fam = [str(x.get("family") or "") for x in msg.get("author") or []]
+            ctx = " ".join(c.split(": ", 1)[-1] for c in cites).lower()
+            tw = {w for w in re.findall(r"[a-z]{4,}", title.lower())} - ANCHOR_STOP - {"with", "from", "using", "study", "based"}
+            hit_t = sorted(w for w in tw if w in ctx)
+            hit_a = [f for f in fam if f and f.lower() in ctx]
+            # 'Acc Chem Res 2023': the journal's words by their first letters and a year Crossref gives
+            jw = [w[:3] for w in re.findall(r"[a-z]{3,}", " ".join(msg.get("container-title") or []).lower()) if w not in ("the", "and")]
+            ctoks = {w[:3] for w in re.findall(r"[a-z]{3,}", ctx)}
+            hit_j = bool(jw) and all(w in ctoks for w in jw) and any(str(y) in ctx for y in years)
+            # an acronym in the citing words that spells the title's or the journal's words (ABPP, IJMS)
+            def _ini(t):
+                return "".join(w[0] for w in re.findall(r"[A-Za-z]+", t) if w.lower() not in ("of", "and", "the", "for", "in", "on"))
+            acr = {x.lower() for x in re.findall(r"\b[A-Z]{3,6}\b", " ".join(c.split(": ", 1)[-1] for c in cites))}
+            spelled = (_ini(title) + " " + _ini(" ".join(msg.get("container-title") or []))).lower()
+            hit_j = hit_j or any(x in spelled for x in acr)
+            verdict = "ok" if hit_t or hit_a or hit_j else "mismatch"
+        except urllib.error.HTTPError as x:
+            title, year, fam, verdict = "", None, [], "not found" if x.code == 404 else f"HTTP {x.code}"
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as x:
+            title, year, fam, verdict = "", None, [], f"error: {x}"
+        if verdict != "ok" and d not in old:
+            bad += 1
+        out += [f"- {d}", f"  crossref: {title[:160]} ({year}; {', '.join(fam[:3])}{' 외' if len(fam) > 3 else ''})",
+                f"  verdict: {verdict}"] + [f"  cited: {c}" for c in cites[:4]] + ([f"  {old[d]}"] if d in old else []) + [""]
+        time.sleep(1)
+    rp.parent.mkdir(parents=True, exist_ok=True)
+    rp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"{len(dois)} DOI(s), {bad} to look at -> work/refs.md")
+
+
+def _polite_get(url: str, req) -> tuple[bytes, str]:
+    """GET with a polite retry: on HTTP 429 or 503 wait (Retry-After, else 5, 15, 45 s) and try again. Wikimedia's
+    upload host rate-limits clients that do not name themselves: it gets a descriptive User-Agent, and after
+    repeated 429s the same file through the Commons thumbnail service (thumb.php, at most 2000 px wide)."""
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    host = urllib.parse.urlparse(url).netloc
+    if host.endswith("wikimedia.org") or host.endswith("wikipedia.org"):
+        req.add_header("User-Agent", "handout-pipeline-media-fetch/0.3 (https://github.com/Gudals0320/handout-pipeline)")
+    last = None
+    for wait in (5, 15, 45, None):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read(), r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as x:
+            last = x
+            if x.code not in (429, 503) or wait is None:
+                break
+            ra = x.headers.get("Retry-After") if x.headers else None
+            pause = int(ra) if ra and ra.isdigit() and int(ra) <= 120 else wait
+            print(f"HTTP {x.code}: waiting {pause} s before trying again")
+            time.sleep(pause)
+    m = re.search(r"upload\.wikimedia\.org/.+?/(?:thumb/)?[0-9a-f]/[0-9a-f]{2}/([^/?]+)", url)
+    if last is not None and last.code == 429 and m:
+        alt = f"https://commons.wikimedia.org/w/thumb.php?f={m.group(1)}&w=2000"
+        print(f"HTTP 429 from the upload host; trying the thumbnail service: {alt}")
+        req2 = urllib.request.Request(alt, headers=dict(req.header_items()))
+        with urllib.request.urlopen(req2, timeout=60) as r:
+            return r.read(), r.headers.get("Content-Type", "")
+    raise last
+
+
 def cmd_fetch(a) -> None:
     """Download an image (or render one page of a PDF at 300 dpi) into images/ and append a manifest
     skeleton (url, page, retrieved, sha256, size). The writer fills owner, license, shows, matches_claim,
@@ -3746,8 +4073,7 @@ def cmd_fetch(a) -> None:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
             "Accept": "image/avif,image/webp,image/png,image/*,application/pdf,*/*;q=0.8"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                data, ctype = r.read(), r.headers.get("Content-Type", "")
+            data, ctype = _polite_get(a.url, req)
         except urllib.error.HTTPError as x:
             raise SystemExit(
                 f"HTTP {x.code} for {a.url}: the site refuses automated downloads. Look for the same figure in an open copy "
@@ -3760,7 +4086,7 @@ def cmd_fetch(a) -> None:
         import fitz
         page = a.page or 1
         d = fitz.open(stream=data, filetype="pdf")
-        name = a.name or f"{stem}-p{page:02d}.png"
+        name = (a.name if a.name.lower().endswith(".png") else Path(a.name).stem + ".png") if a.name else f"{stem}-p{page:02d}.png"
         d[page - 1].get_pixmap(dpi=300).save(str(run / "images" / name))
         where = f"{a.url} (page {page}, rendered at 300 dpi)"
         widths = []
@@ -3776,7 +4102,7 @@ def cmd_fetch(a) -> None:
             raise SystemExit(f"not an image or PDF ({ctype or 'no content type'}): {a.url}"
                              + (": the address is a page that shows the image; open it and fetch the file's own address"
                                 if "html" in ctype else ""))
-        name = a.name or stem + ext
+        name = (a.name if Path(a.name).suffix else a.name + ext) if a.name else stem + ext
         q = run / "images" / name
         q.write_bytes(data)
         if ext in (".webp", ".gif"):  # the page and the crop tool read PNG reliably
@@ -3831,6 +4157,7 @@ def main() -> None:
     p.add_argument("--turn-words", dest="turn_words", type=int, default=70)
     p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
     p.set_defaults(func=cmd_transcribe)
+    p = sub.add_parser("refs"); p.add_argument("run"); p.set_defaults(func=cmd_refs)
     p = sub.add_parser("transcribe-check"); p.add_argument("run")
     p.add_argument("--turn-words", dest="turn_words", type=int, default=70)
     p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
@@ -3840,7 +4167,8 @@ def main() -> None:
     p = sub.add_parser("recheck"); p.add_argument("run"); p.add_argument("at", help="MM:SS or HH:MM:SS of the word")
     p.add_argument("--len", type=float, default=8.0, help="seconds after the time (default 8)")
     p.add_argument("--pad", type=float, default=4.0, help="seconds of context on each side (default 4)")
-    p.add_argument("--lang", default="en,ko"); p.add_argument("--model", default="stt-async-v6")
+    p.add_argument("--lang", default=None, help="language hints (default: the run's transcription language)")
+    p.add_argument("--model", default="stt-async-v6")
     p.add_argument("--audio", help="the recording (default: the audio file in source/)")
     p.add_argument("--engine", choices=("soniox", "whisper"), default="soniox",
                    help="soniox (env SONIOX_API_KEY, no context terms) or whisper (faster-whisper, local, no key)")

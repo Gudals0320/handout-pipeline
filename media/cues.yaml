@@ -32,6 +32,8 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bonly when\\b"
     cause:         # the speaker states a cause (a cause sentence cited to this turn needs one)
       - "\\b(?:because|cause|since|so that|that's why|which means|that means|due to|leads? to|led to|results? in|the reason|in order to|therefore|thanks to|now that|so)\\b"
+    record:        # the speaker reports a record (an institution's decision, a date, a finding): the page verifies it or gives it to them
+      - "\\b(?:decided|signed|selected|chose|announced|approved|cancell?ed|agreed|awarded|funded|launched|found|discovered)\\b"
     controversy:   # the talk names a dispute; the page gives each side with a source
       - "\\b(?:controvers\\w*|debated?|disputed?|skeptic\\w*|criticis\\w*|pushback)\\b"
     relay_other:   # the words that follow are someone else's (quote gate: relay:)
@@ -47,24 +49,27 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "때문|그래서|니까|해서|이유|덕분|탓|결과"
     controversy:
       - "논쟁|논란|반론|비판|이견"
+    record:
+      - "결정했|선정했|발표했|합의했|체결했|승인했|취소했|발견했|찾아냈|뽑았"
     claim:
       - "생각(?:해|합니다|하는데|하거든|해요)"
+      - "것 같(?:아요|습니다|다|은데|거든)"     # in Korean speech '것 같다' marks a view far more than doubt
+      - "(?:라고|다고) (?:봅니다|봐요|본다)"
       - "믿(?:어|습니다|고)"
       - "(?:보|봐)(?:거든|는데|요)"
     predict:
       - "(?:ㄹ|을|될|할) (?:거|것)(?:예요|입니다|이다|야)"
       - "겠(?:어|습니다|지|죠)"
-    condition:
-      - "(?:하|되|으|라|다|이|않으|있으|없으)면(?=[\\s,]|$)"
-      - "다면|않는 한"
-    hedge:
+    condition:     # '하면' runs through Korean speech as a connective; only the conditional forms that carry weight
+      - "(?:다|라|이라|한다|된다|있다|없다)면(?=[\\s,]|$)"
+      - "않는 한|경우에만|때만|어야만"
+    hedge:          # '것 같' is a view marker (claim), not a hedge: on every sentence of some speakers it would be noise
       - "아마"
-      - "것 같"
       - "글쎄"
       - "모르겠"
       - "지도 몰라"
-      - "쯤"
-      - "수도 있"
+      - "(?:\\d[\\d,.]*%?\\s?\\S{0,2}|몇\\s?\\S{1,2})\\s?(?:쯤|정도|가량)"   # an estimate: a number with '쯤', '정도'
+      - "(?:일|할|될|있을) 수도 있(?:습니다|어요|다|죠|을)"
     relay_other:
       - "(?:라고|다고) (?:하더|했|말했|그러)"
       - "(?:그랬|했|한)대(?:요)?\\b"
@@ -116,6 +121,10 @@ page:              # cues in the Korean handout
     - "(?:라는|다는|는) (?:것|게)이? \\S+(?: \\S+)?의 (?:판단|예측|제안|주장|생각|짐작|전망|설명|평가|입장)이다"
   guideline:       # words of the writing guide that leak into the reader's page (cover, intro, leads)
     - "바닥부터|숨은 타협|리드 질문|장면을 세우|게이트"
+  correction:      # a note that corrects or qualifies a statement (record conflict with an unattributed body line)
+    - "실제로는|기록(?:은|으로는|에는|상)|공식 (?:값|기록|발표)|아니라 |와 다르|과 다르|달리 |바로잡|정정"
+  meta_doc:        # lines about the document instead of its subject
+    - "이 (?:문서|글|핸드아웃|자료)(?:는|에서|의)|회색 (?:설명|상자)|각 절의 (?:설명|note)|아래 (?:절|설명)에서"
   mechanism:       # a line that explains how one thing leads to another (answers a 'why' lead without '그래서')
     - "(?:면|수록)\\s.*(?:진다|된다|난다|는다|한다|든다|커진다|줄어든다)[.]?$|므로|기 때문|탓에|덕분에|그 결과|따라서|어서\\s"
   soft:            # softeners that keep a strong word weak ('좀 화를 냈다')
@@ -130,6 +139,8 @@ strength:          # a weak word in the original and a strong Korean rendering o
   - {said: "\\b(?:pretty|quite|fairly|somewhat|a bit|a little)\\s+\\w+", strong: "정말|매우|아주|굉장히|무척|너무|대단히", advice: "a hedged intensity ('pretty', 'quite', 'a bit') became a strong one; use '꽤', '제법', '좀'"}
   - {said: "\\bmuch of\\b", strong: "대부분", advice: "'much of' is a large part, not most; write '상당 부분'"}
   - {said: "\\bone of the (?:main|biggest|key|most)\\b", strong: "가장(?!자리)", advice: "'one of the main …' is one of several; write '큰 차이 하나', '주된 … 가운데 하나'"}
+  - {said: "(?:좀|약간|조금|다소|어느 정도) \\S+", strong: "매우|아주|굉장히|무척|크게|완전히", advice: "a hedged intensity in the Korean speech ('좀', '약간') became a strong one"}
+  - {said: "(?:일|할|될) 수도 있", missing: "수 있|수도|가능|[ㄹ을]지|겠|지도", advice: "the speaker says it can happen; the line states that it does"}
   - {said: "\\b(?:can|could|may|might) (?:\\w+ )?(?:reduce|improve|increase|enable|lead to|replace)\\b", missing: "수 있|[ㄹ을] 수|지도|겠|가능|ㄹ지|을지", advice: "the original says it can happen; the Korean states that it does ('~할 수 있다')"}
                    # a pair with 'strong' warns when the Korean has the strong form; one with 'missing' warns when the Korean
                    # lacks the form. Quotes are checked against their en line, body lines against the source sentence they
@@ -145,6 +156,9 @@ limits:            # warning thresholds; each says what it guards
   quote_repeat: 0.6          # share of a quote's words already in the post before it
   latin_share: 0.2           # Latin letters among the body's letters
   since_days: 365            # a recording older than this needs 'since:' in notes.md
+  quote_per_section: 0.7     # quotes per section at most (a ceiling, not a target)
+  why_template: 3            # quote why: lines that say nearly the same
+  join_share: 0.4            # share of sections with join=: more is a routine
   figure_minutes: 2          # a section with more recording than this and no figure lists what was looked at
   lead_repeat: 0.55          # bigram similarity of a lead line and the first lines under it: the post restates the lead
   statement_repeat: 5        # the same statement (similarity 0.5) this many times in the handout
