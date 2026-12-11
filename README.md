@@ -7,7 +7,7 @@
 | 폴더 | 원천 | 상태 |
 |---|---|---|
 | `lecture/` | 교안(슬라이드)이 있는 정규 강의: 녹취 + 슬라이드 그림 | 사용 중 |
-| `media/` | 교안이 없는 팟캐스트, 유튜브 영상, 대담: 여러 화자의 녹취 | 준비 중 |
+| `media/` | 교안이 없는 팟캐스트, 유튜브 영상, 대담: 여러 화자의 녹취 | 시험판 |
 
 ## lecture
 
@@ -34,6 +34,33 @@ bash pipeline/hd.sh check runs/r01      # ALL GATES PASS
 필요한 것: [uv](https://docs.astral.sh/uv/)(hd.sh가 PyYAML, Pillow, Playwright, PyMuPDF를 불러 쓴다), Playwright Chromium, bash.
 
 원문 md는 녹취 절(`### §N [시각]`)과 그 사이의 그림 링크(`![설명](images/…)`)로 이루어진다. 시각이 없거나 그림이 없는 원문도 받는다(FORMAT.md, STYLE.md 3.8).
+
+## media
+
+교안이 없는 녹음(팟캐스트, 유튜브 영상, 대담) 하나에서 같은 꼴의 핸드아웃을 만든다. lecture의 도구(`hd.py`)를 불러 쓰고, 다른 점만 더한다.
+
+- `WRITE.md`: 작성 절차(ingest → 회차 확인과 화자 → 녹취 읽기 → 뼈대 → 이미지 모으기 → 검산 → 원고 → 다시 읽기 → 렌더 → 쪽 보기 → 보고)
+- `STYLE.md`: lecture/STYLE.md와 다른 점(주제 구간으로 짠 막, 설명문과 인용, 화자 표시, 밖에서 모아 오는 이미지)
+- `FORMAT.md`: run 폴더, `speakers.yaml`, `asr.yaml`, 인용 블록, 이미지 매니페스트, 빌드가 막는 것
+- `md.py`, `md.sh`: 도구(ingest, turns, images, crop, sheet, build, render, check, metrics)
+- `media.css`: 인용 블록과 출연자 목록 양식
+
+빌드가 더하는 검사: 화자 표시와 근거, ASR 교정표와 페이지에 남은 ASR 표기, 인용(녹취의 그 차례에 같은 순서로 있는가, 화자가 맞는가, 수), 이미지 매니페스트(출처, 소유자, 라이선스, 받은 날, sha256, 해상도).
+
+### 설치와 실행
+
+작업 폴더에 `media/`를 lecture 파이프라인(`lecture/` 또는 `pipeline/`) 옆에 둔다.
+
+```bash
+cp -r lecture media <workspace>/
+cd <workspace>
+bash media/md.sh ingest <녹취.txt> runs/m01
+# WRITE.md의 절차대로 doc/speakers.yaml, doc/asr.yaml, images/manifest.yaml, doc/handout.md를 쓴 뒤
+bash media/md.sh render runs/m01
+bash media/md.sh check runs/m01      # ALL GATES PASS
+```
+
+녹취는 ASR 앱이 내보낸 텍스트로, 한 차례가 `<화자 표시> <시각>` 줄로 시작한다(`Speaker 1 00:48`). 모아 온 이미지와 녹취, 결과물은 작업 폴더에만 둔다.
 
 ## 판 번호
 

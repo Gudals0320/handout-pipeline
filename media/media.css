@@ -1,0 +1,56 @@
+/* media.css: blocks the media pipeline adds to the lecture stylesheet (appended after handout.css).
+   Quotes, the cast line on the cover, and image credits. Same ink greys and one accent blue. */
+
+/* ---------- quote: the translated line, the speaker and time, the original words ---------- */
+figure.pull {
+  margin: 26px 0 28px;
+  padding: 4px 0 4px 22px;
+  border-left: 3px solid var(--accent);
+}
+figure.pull blockquote p {
+  font-size: 19px;
+  line-height: 1.7;
+  font-weight: 500;
+  color: var(--ink);
+}
+figure.pull blockquote p::before { content: "\201C"; margin-right: 1px; color: var(--accent); }
+figure.pull blockquote p::after { content: "\201D"; margin-left: 1px; color: var(--accent); }
+figure.pull figcaption {
+  margin-top: 8px;
+  font-size: var(--fs-label);
+  color: var(--muted);
+}
+figure.pull figcaption .who { font-weight: 600; color: var(--accent); }
+figure.pull figcaption .when { margin-left: 8px; font-family: var(--f-mono); }
+figure.pull figcaption .when::before { content: "· "; }
+figure.pull p.orig {
+  margin-top: 4px;
+  font-size: var(--fs-note);
+  line-height: 1.6;
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* ---------- cast on the cover ---------- */
+header.hero .cast { grid-column: 1 / -1; grid-row: 3; border-top: 1px solid var(--line); padding-top: 14px; }
+.cast .cast-h { font-size: var(--fs-label); color: var(--muted); margin-bottom: 6px; }
+.cast ul { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 28px; }
+.cast li { display: grid; grid-template-columns: 34px auto 1fr; column-gap: 8px; align-items: baseline; font-size: 14.5px; line-height: 1.55; }
+.cast .c-role { font-size: var(--fs-label); color: var(--muted); }
+.cast .c-role.guest { color: var(--accent); }
+.cast .c-name { font-weight: 700; color: var(--ink); }
+.cast .c-en { font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.cast .c-about { grid-column: 2 / -1; font-size: 13px; color: var(--muted); }
+
+@media (max-width: 760px) {
+  .cast ul { grid-template-columns: minmax(0, 1fr); }
+  header.hero .cast { grid-row: auto; }
+}
+@media print {
+  figure.pull { margin: 14px 0 16px; padding-left: 14px; break-inside: avoid; }
+  figure.pull blockquote p { font-size: 11.5pt; }
+  figure.pull p.orig { font-size: 8.6pt; }
+  .cast li { font-size: 9.6pt; }
+  .cast .c-about { font-size: 8.6pt; }
+  .cast .c-en { font-size: 8pt; }
+}
