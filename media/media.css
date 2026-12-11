@@ -54,3 +54,16 @@ header.hero .cast { grid-column: 1 / -1; grid-row: 3; border-top: 1px solid var(
   .cast .c-about { font-size: 8.6pt; }
   .cast .c-en { font-size: 8pt; }
 }
+
+/* a conversation's acts are short: an act starts on the current page, its head stays with what follows */
+@media print {
+  section.act { break-before: auto; margin-top: 18mm; }
+  section.act .ch-head { break-inside: avoid; break-after: avoid; }
+  .sec-block .sec-head { break-after: avoid; }
+}
+.pg-chip { font-variant-numeric: tabular-nums; }
+.rm-p { font-variant-numeric: tabular-nums; }
+@media print {
+  /* media figures are small: keep the card (image, caption, pointer notes) on one page */
+  figure.fig { break-inside: avoid; }
+}

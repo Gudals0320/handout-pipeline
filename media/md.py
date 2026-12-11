@@ -13,6 +13,9 @@ Commands
     turns <run>                    the transcript with resolved speakers and ASR corrections -> <run>/work/turns.md
     images <run>                   check images/manifest.yaml, record sha256 and size, contact sheet and 5% grids
                                    -> <run>/work/images-N.png, <run>/work/grid/
+    fetch <run> <url> [--page N] [--name F] [--from-page URL]
+                                   download an image (or render a PDF page at 300 dpi) into images/ and append
+                                   a manifest skeleton to fill
     crop <run>                     cut the figures in doc/figures.yaml from <run>/images -> <run>/doc/fig/
     sheet <run>                    crops with their numbered boxes -> <run>/work/sheet-N.png
     build <run>                    doc/handout.md -> out/handout.src.html, with every lecture text check and the
@@ -181,15 +184,20 @@ ROLES = {"host": "진행", "guest": "출연", "other": "참여"}
 NUM_WORDS = {str(i): w for i, w in enumerate("zero one two three four five six seven eight nine ten".split())}
 
 
-def toks(s: str) -> list[str]:
-    s = s.lower().replace("’", "'").replace("‘", "'")
+def toks_pairs(s: str) -> list[tuple[str, str]]:
+    """(normalised, original) word pairs: lower case, digits as words, dashes and slashes split."""
+    s = s.replace("’", "'").replace("‘", "'")
     s = re.sub(r"[-–—/]", " ", s)
     out = []
-    for w in re.findall(r"[a-z0-9']+", s):
+    for w in re.findall(r"[A-Za-z0-9']+", s):
         w = w.strip("'")
         if w:
-            out.append(NUM_WORDS.get(w, w))
+            out.append((NUM_WORDS.get(w.lower(), w.lower()), w))
     return out
+
+
+def toks(s: str) -> list[str]:
+    return [n for n, _ in toks_pairs(s)]
 
 
 def load_asr(run: Path) -> tuple[list[dict], list[str]]:
@@ -201,6 +209,21 @@ def load_asr(run: Path) -> tuple[list[dict], list[str]]:
     if not isinstance(raw, list):
         return [], ["doc/asr.yaml: a list of '- {asr: <regex>, fix: <corrected form>, ref: <evidence>}'"]
     for e in raw:
+        if isinstance(e, dict) and e.get("decide"):
+            # a decision on a place where the ASR and the official transcript differ (FORMAT.md 3)
+            if e.get("use") not in ("asr", "official") or not str(e.get("why") or "").strip() or not e.get("official"):
+                errs.append(f"asr.yaml: decision '{e.get('decide')}' needs official: <its words>, use: asr|official and why")
+                continue
+            e["_decision"] = True
+            if e["use"] == "official":
+                e.setdefault("ref", "official transcript")
+                e["asr"] = re.escape(str(e["decide"]))
+                e["fix"] = str(e["official"])
+                e["check"] = e.get("check", False)
+            else:
+                e["asr"], e["fix"] = re.escape(str(e["decide"])), str(e["decide"])
+                e["check"] = False
+                e.setdefault("ref", "official transcript (kept the ASR words)")
         if not isinstance(e, dict) or not e.get("asr") or "fix" not in e:
             errs.append(f"asr.yaml: each entry needs asr (a regular expression) and fix: {str(e)[:60]}")
             continue
@@ -324,7 +347,8 @@ def load_images(run: Path) -> tuple[dict, list[str], list[str]]:
             errs.append(f"images/manifest.yaml: each entry needs file: {str(e)[:60]}")
             continue
         f = str(e["file"])
-        miss = [k for k in ("what", "page", "url", "owner", "license", "retrieved", "why", "credit") if not str(e.get(k) or "").strip()]
+        miss = [k for k in ("what", "shows", "matches_claim", "page", "url", "owner", "license", "retrieved", "why", "credit")
+                if not str(e.get(k) or "").strip()]
         if miss:
             errs.append(f"images/manifest.yaml {f}: {', '.join(miss)} missing")
         if e.get("retrieved") and not re.fullmatch(r"\d{4}-\d\d-\d\d", str(e["retrieved"])):
@@ -418,9 +442,17 @@ QUOTE_HEAD = re.compile(r"^(?:§(?P<n>\d+)|(?P<t>\d{1,2}:\d\d(?::\d\d)?))\s+(?P<
 
 def parse_quote(it: dict) -> dict:
     m = QUOTE_HEAD.match(it["arg"].strip())
-    ko = [l.strip() for l in it["lines"] if l.strip() and not l.strip().startswith("en:")]
-    en = [l.strip()[3:].strip() for l in it["lines"] if l.strip().startswith("en:")]
-    return {"head": m, "arg": it["arg"], "ko": ko, "en": en[0] if len(en) == 1 else None, "n_en": len(en)}
+    meta = {}
+    ko = []
+    for l in (x.strip() for x in it["lines"]):
+        mm = re.match(r"^(en|relay|why):\s*(.*)$", l)
+        if mm:
+            meta.setdefault(mm.group(1), []).append(mm.group(2).strip())
+        elif l:
+            ko.append(l)
+    en = meta.get("en", [])
+    return {"head": m, "arg": it["arg"], "ko": ko, "en": en[0] if len(en) == 1 else None, "n_en": len(en),
+            "relay": (meta.get("relay") or [""])[0], "why": (meta.get("why") or [""])[0]}
 
 
 _CTX: dict = {}  # the run being built: speakers, images, turns (set by build)
@@ -434,7 +466,10 @@ def render_quote(it: dict) -> str:
     t = it.get("_time") or (q["head"].group("t") if q["head"] and q["head"].group("t") else "")
     ko = "\n".join(hd.inline(l) for l in q["ko"])
     en = html_mod.escape(q["en"] or "", quote=False)
-    name = html_mod.escape(str(person.get("ko") or who))
+    name = str(person.get("ko") or who)
+    if q["relay"]:
+        name = f"{name}{josa(name, '이', '가')} 옮긴 {q['relay']}의 말"
+    name = html_mod.escape(name)
     return (f'<figure class="pull">\n<blockquote>\n<p>\n{ko}\n</p>\n</blockquote>\n'
             f'<figcaption><span class="who">{name}</span><span class="when">{html_mod.escape(short_time(hms(t)) if t else "")}</span></figcaption>\n'
             f'<p class="orig" lang="en">“{en}”</p>\n</figure>')
@@ -503,7 +538,21 @@ QUOTE_MIN_RATIO = 0.8
 QUOTE_MAX_WORDS = 70
 
 
-def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict]) -> tuple[list[str], list[str], int]:
+RELAY_RE = re.compile(r"\b(?:they|he|she|people|someone|everyone|team|folks)\b(?:\s+\w+){0,4}?\s+"
+                      r"(?:say|says|said|saying|asked|asks|told|tells|were like|was like|like)\b")
+
+
+def _place_src(doc: dict) -> dict:
+    """place ('1.2', '01', '00') -> set of turn numbers its src lists (sections; acts get the union)."""
+    out = {}
+    for a in doc["acts"]:
+        for s in a["sections"]:
+            out[s["num"]] = set(s.get("_src") or [])
+        out[a["num"]] = set(a.get("_src") or [])
+    return out
+
+
+def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None = None) -> tuple[list[str], list[str], int]:
     errs, warns = [], []
     turns = man["sections"]
     by_start = {}
@@ -511,6 +560,7 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict]) -> tuple[list[s
         by_start.setdefault(t["start"], []).append(t)
     spans, per_place = [], {}
     nsec = sum(len(a["sections"]) for a in doc["acts"])
+    place_src = _place_src(doc)
     count = 0
     for place, it in _quote_items(doc):
         count += 1
@@ -528,10 +578,15 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict]) -> tuple[list[s
         if q["n_en"] != 1:
             errs.append(f"{where}: exactly one 'en:' line with the original words")
             continue
+        if len(q["why"]) < 10:
+            errs.append(f"{where}: a 'why:' line (not shown) says why this must be heard in the speaker's own words "
+                        "(STYLE.md 3: attitude, judgement or a coined phrase; not a number, a definition or a plain statement)")
         if any(re.search(r"[\"“”]", l) for l in q["ko"]) or re.search(r"[\"“”]", q["en"]):
             errs.append(f"{where}: no quotation marks inside a quote block (the page adds them)")
         if re.search(r"[가-힣]", q["en"]):
             errs.append(f"{where}: the en: line holds the original English words")
+        if re.search(r"\d", q["en"]) or re.search(r"\d", " ".join(q["ko"])):
+            warns.append(f"{where}: a number in a quote; numbers go in the body, a quote carries an attitude or judgement")
         qt = toks(correct(q["en"], asr))
         if len(qt) > QUOTE_MAX_WORDS:
             errs.append(f"{where}: {len(qt)} words; a quote is one line worth emphasising (at most {QUOTE_MAX_WORDS}), not a passage")
@@ -555,6 +610,9 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict]) -> tuple[list[s
                         f"{ratio:.0%} of its words match (needs {QUOTE_MIN_RATIO:.0%}). Quote the turn's own words "
                         "(ASR errors corrected by asr.yaml); do not paraphrase or join turns")
             continue
+        src = place_src.get(place) or set()
+        if place != "00" and t["n"] not in src:
+            errs.append(f"{where}: turn §{t['n']} is not in the src of {place} ({hd.rec_text(sorted(src), man) or 'no src'})")
         segs = turn_segments(t["n"], tt, sp)
         whos = {s[2] for s in segs if s[0] < span[1] and span[0] < s[1]}
         if len(whos) > 1:
@@ -563,6 +621,18 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict]) -> tuple[list[s
             errs.append(f"{where}: turn §{t['n']} at that point is {', '.join(sorted(whos))}, not {who} (speakers.yaml)")
         if t["n"] in sp.get("_uncertain", {}):
             errs.append(f"{where}: turn §{t['n']} has an uncertain speaker (speakers.yaml uncertain): do not quote it")
+        before = " ".join(tt[max(0, span[0] - 10):span[0]])
+        m_rel = RELAY_RE.search(before)
+        if m_rel and not q["relay"]:
+            errs.append(f"{where}: the words follow '{m_rel.group(0)}': the speaker is relaying someone else's words. "
+                        "Add 'relay: <whose words>' (the page shows '<speaker>가 옮긴 <whose>의 말') or quote another line")
+        if off:
+            r2 = official_quote_ratio(off, t["n"], span, qt)
+            if r2 is None:
+                warns.append(f"{where}: the line could not be placed in the official transcript")
+            elif r2 < QUOTE_MIN_RATIO:
+                errs.append(f"{where}: only {r2:.0%} of the en: words match the official transcript there; where the ASR is noisy, "
+                            "write the words as the official transcript has them (needs both)")
         for n2, a2, b2, w2 in spans:
             if n2 == t["n"] and a2 < span[1] and span[0] < b2:
                 errs.append(f"{where}: overlaps another quote of turn §{t['n']} ({w2})")
@@ -574,7 +644,7 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict]) -> tuple[list[s
         if k > 2:
             errs.append(f"{place}: {k} quotes; at most 2 in one section (or act prologue)")
     if count == 0:
-        warns.append("no quotes: a conversation usually has a few lines worth quoting in the speaker's words (STYLE.md 3)")
+        warns.append("no quotes: a conversation usually has a few lines worth quoting in the speakers' own words")
     return errs, warns, count
 
 
@@ -654,6 +724,492 @@ def add_cast(html: str, sp: dict) -> str:
     return re.sub(r"</ol>\s*</header>", lambda m: "</ol>\n" + cast + "\n</header>", html, count=1)
 
 
+# ================================================================ official transcript (FORMAT.md 2)
+
+OFFICIAL = Path("source") / "reference" / "official-transcript.md"
+OFF_SPEAKER = re.compile(r"^\**\s*([A-Z][\w.'’-]*(?: [A-Z][\w.'’-]*){0,3})\s*:\**\s*")
+NONVERBAL = re.compile(r"\[(laughs?|laughter|laughing|chuckles?|sighs?|inaudible|crosstalk)\]", re.I)
+
+
+def load_official(run: Path, sp: dict) -> dict | None:
+    """The publisher's speaker-labelled transcript: paragraphs from the first 'Name:' paragraph to the next
+    '## ' heading. Returns tokens with their speaker and the non-verbal marks ([laughs])."""
+    p = run / OFFICIAL
+    if not p.exists():
+        return None
+    names = {}
+    for pid, x in sp.get("_people", {}).items():
+        for nm in [x.get("name")] + list(x.get("aka") or []):
+            if nm:
+                names[str(nm).lower()] = pid
+    toks_, who_, orig_, marks, unknown = [], [], [], [], set()
+    cur, started = None, False
+    for ln in p.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n"):
+        s = ln.strip()
+        if started and re.match(r"^##\s", s):
+            break
+        m = OFF_SPEAKER.match(s)
+        if m and (m.group(1).lower() in names or s.startswith("*")):
+            nm = m.group(1).strip()
+            cur = names.get(nm.lower())
+            if cur is None:
+                unknown.add(nm)
+                cur = "?" + nm
+            started = True
+            s = s[m.end():]
+        if not started or not s or s.startswith("#"):
+            continue
+        s = s.strip("*").strip()
+        for piece in NONVERBAL.split(s):
+            if NONVERBAL.fullmatch(f"[{piece}]"):
+                marks.append((len(toks_), cur, piece.lower()))
+                continue
+            for n, o in toks_pairs(piece):
+                toks_.append(n)
+                orig_.append(o)
+                who_.append(cur)
+    return {"toks": toks_, "who": who_, "orig": orig_, "marks": marks, "unknown": sorted(unknown)}
+
+
+def align_official(man: dict, asr: list[dict], off: dict) -> None:
+    """Align the corrected ASR words with the official words (difflib). Fills off['amap'] (ASR index ->
+    official index), off['offset'] (turn -> first ASR index), off['a_turn'] and the opcodes."""
+    import difflib
+    a_tok, a_turn, a_orig, offset = [], [], [], {}
+    for t in man["sections"]:
+        offset[t["n"]] = len(a_tok)
+        for n, o in toks_pairs(correct(t["text"], asr)):
+            a_tok.append(n)
+            a_orig.append(o)
+            a_turn.append(t["n"])
+    sm = difflib.SequenceMatcher(None, a_tok, off["toks"], autojunk=False)
+    amap = {}
+    for b in sm.get_matching_blocks():
+        for k in range(b.size):
+            amap[b.a + k] = b.b + k
+    off.update(a_tok=a_tok, a_turn=a_turn, a_orig=a_orig, offset=offset, amap=amap, ops=sm.get_opcodes())
+
+
+def official_window(off: dict, n: int, i: int, j: int, pad: int = 6) -> tuple[int, int] | None:
+    g0 = off["offset"].get(n, 0)
+    hits = [off["amap"][g] for g in range(g0 + i, g0 + j) if g in off["amap"]]
+    if not hits:
+        return None
+    return max(0, min(hits) - pad), min(len(off["toks"]), max(hits) + pad + 1)
+
+
+def official_quote_ratio(off: dict, n: int, span: tuple[int, int], qt: list[str]) -> float | None:
+    w = official_window(off, n, span[0], span[1], pad=max(6, len(qt) // 2))
+    if not w:
+        return None
+    ratio, _ = match_span(qt, off["toks"][w[0]:w[1]])
+    return ratio
+
+
+def official_speaker_gates(man: dict, sp: dict, asr: list[dict], off: dict) -> list[str]:
+    """Every stretch of a turn (after fixes) must have the speaker the official transcript gives it; an
+    'uncertain' turn the official transcript attributes must be resolved."""
+    errs = []
+    people = sp.get("_people", {})
+    for nm in off["unknown"]:
+        errs.append(f"official transcript speaker '{nm}' is not a person in speakers.yaml (name or aka)")
+    for t in man["sections"]:
+        tt = toks(correct(t["text"], asr))
+        g0 = off["offset"][t["n"]]
+        segs = turn_segments(t["n"], tt, sp)
+        for i, j, who in segs:
+            got = [off["who"][off["amap"][g]] for g in range(g0 + i, g0 + j) if g in off["amap"]]
+            if not got:
+                continue
+            top = max(set(got), key=got.count)
+            share = got.count(top) / len(got)
+            words = " ".join(tt[i:i + 6])
+            if t["n"] in sp.get("_uncertain", {}):
+                if share >= 0.8 and top in people:
+                    errs.append(f"§{t['n']} ({short_time(t['start'])}) is listed as uncertain but the official transcript gives it to "
+                                f"{top}: map it (labels or fixes) and drop it from 'uncertain'")
+                continue
+            if len(got) >= 4 and share >= 0.6 and top != who:
+                errs.append(f"§{t['n']} ({short_time(t['start'])}) '{words}…' is {who} in speakers.yaml but the official transcript "
+                            f"gives it to {top}: add a fix (turn {t['n']}, from: '{words}')")
+    return errs
+
+
+# capitalised words that are not names: a sentence start in one transcript is no disagreement on a name
+_COMMON = set("""a an and as at be but by do for from go he her here his how i i'd i'll i'm i've if in is it it's its
+just like look maybe me model models my no not now of oh ok okay on one or our out right she side so strong such that
+that's the their them then there these they this those to two up us was we we're well what when where which who why
+will with yeah yes you your ii""".split())
+
+
+def _overlaps(x: str, y: str) -> bool:
+    """One phrase holds the other (tokens), so a decision on 'TPU blocks' covers a difference on 'TPU'."""
+    a, b = toks(x), toks(y)
+    return bool(a and b) and (_find(a, b) >= 0 or _find(b, a) >= 0)
+
+
+def _name_like(w: str) -> bool:
+    """An acronym, a word with an inner capital or digit, or a capitalised word that is not a common word."""
+    w = w.strip(".,;:!?\"'()[]")
+    if not w or not w[:1].isalpha():
+        return False
+    if re.search(r"[A-Z0-9]", w[1:]) and not w.isupper() or (w.isupper() and len(w) >= 2 and w not in ("II", "OK")):
+        return True
+    return w[:1].isupper() and w.lower() not in _COMMON
+
+
+def official_reports(run: Path, man: dict, asr: list[dict], off: dict, doc: dict) -> tuple[list[str], list[str]]:
+    """work/official-only.md: passages only the official transcript has (ASR drop-outs), each with a 'use:'
+    slot the writer fills; work/official-diff.md: words where the two differ on a name or a capitalised word,
+    which asr.yaml must decide. Filled slots survive rebuilds."""
+    errs, warns = [], []
+    turns = {t["n"]: t for t in man["sections"]}
+    covered = set()
+    for a in doc.get("acts", []):
+        covered |= set(a.get("_src") or [])
+        for s in a["sections"]:
+            covered |= set(s.get("_src") or [])
+    p = run / "work" / "official-only.md"
+    keep = {}
+    if p.exists():
+        cur = None
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- \[§(\d+)[^\]]*\] (.+)$", ln)
+            if m:
+                cur = m.group(2).strip()
+            elif cur and ln.strip().startswith("use:"):
+                keep[cur] = ln.strip()[4:].strip()
+                cur = None
+    only, diffs = [], []
+    decided = [e for e in asr if e.get("_decision")]
+    for op, i1, i2, j1, j2 in off["ops"]:
+        if op not in ("insert", "replace"):
+            continue
+        n = off["a_turn"][min(i1, len(off["a_turn"]) - 1)] if off["a_turn"] else 0
+        b_orig = off["orig"][j1:j2]
+        a_orig = off["a_orig"][i1:i2]
+        if j2 - j1 >= 6 and (i2 - i1) <= 2:
+            only.append((n, " ".join(b_orig)))
+        elif op == "replace" and 1 <= j2 - j1 <= 4 and 1 <= i2 - i1 <= 4:
+            if toks(" ".join(a_orig)) == toks(" ".join(b_orig)) or n not in covered:
+                continue  # a difference of case only, or in a turn the handout does not use
+            caps = [w for w in a_orig + b_orig if _name_like(w)]
+            if caps:
+                a_txt, b_txt = " ".join(a_orig), " ".join(b_orig)
+                ok = any(_overlaps(a_txt, str(e.get("decide") or "")) and _overlaps(b_txt, str(e.get("official") or ""))
+                         for e in decided)
+                ok = ok or any(toks(str(e.get("fix"))) == toks(b_txt) for e in asr)
+                diffs.append((n, a_txt, b_txt, ok))
+    out = ["# 공식 녹취록에만 있는 말", "",
+           "빌드가 다시 쓴다. ASR이 놓친 말이다. 각 줄의 use: 뒤에 이 말을 어디에 썼는지(예: 2.1) 또는 'skip: <까닭>'을 적는다.",
+           "본문에 쓰는 차례(절 src) 안의 말은 use:가 비면 빌드가 실패한다. 적어 둔 use:는 다음 빌드에도 남는다.", ""]
+    for n, txt in only:
+        u = keep.get(txt, "")
+        t = turns.get(n, {})
+        out += [f"- [§{n} {short_time(t.get('start', '00:00:00'))}] {txt}", f"  use: {u}"]
+        if not u and n in covered:
+            errs.append(f"§{n}: the official transcript has words the ASR missed ('{txt[:50]}…'): "
+                        "say in work/official-only.md where they are used or why they are skipped")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(out) + "\n", encoding="utf-8")
+    d = ["# ASR과 공식 녹취록이 다른 낱말(이름이나 대문자 낱말)", "",
+         "빌드가 다시 쓴다. 정하지 않은 줄은 doc/asr.yaml에 '- {decide: <ASR 말>, official: <공식 말>, use: asr|official, why: …}'로 정한다.", ""]
+    open_ = 0
+    for n, a_txt, b_txt, ok in diffs:
+        d.append(f"- [§{n}] {'정함' if ok else '안 정함'}: ASR '{a_txt}' / 공식 '{b_txt}'")
+        open_ += not ok
+    (run / "work" / "official-diff.md").write_text("\n".join(d) + "\n", encoding="utf-8")
+    if open_:
+        warns.append(f"{open_} places where the ASR and the official transcript differ on a name or capitalised word are undecided "
+                     "(work/official-diff.md; decide them in asr.yaml)")
+    return errs, warns
+
+
+# ================================================================ manuscript hooks: section src, cut list
+
+_lecture_parse = hd.parse_manuscript
+
+
+def _src_text(nums: list[int]) -> str:
+    nums = sorted(set(nums))
+    parts, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        parts.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ",".join(parts)
+
+
+def parse_manuscript(text: str) -> dict:
+    """The lecture parser, then the media rules: every section has src (turns); an act's src is the union of
+    its sections' src; front matter 'cut:' turns (with a why) join 'omit' for the coverage check."""
+    doc = _lecture_parse(text)
+    errs = doc["errors"]
+    man = _CTX.get("man") or {}
+    by = {t["n"]: t for t in man.get("sections", [])}
+    for a in doc["acts"]:
+        union = []
+        for s in a["sections"]:
+            try:
+                s["_src"] = hd.parse_src_ranges(s["attrs"].get("src"))
+            except hd.ParseError as e:
+                errs.append(f"section {s['num']}: {e}")
+                s["_src"] = []
+            if a["num"] != "00" and not s["_src"]:
+                errs.append(f"section {s['num']}: src=\"…\" missing (the turns this section is written from, e.g. src=\"17-20,24\")")
+            union += s["_src"]
+            st = [by[n]["start"] for n in s["_src"] if n in by]
+            en = [by[n]["end"] for n in s["_src"] if n in by]
+            if st and en and not s["attrs"].get("pg"):
+                s["attrs"]["pg"] = f"녹취 {short_time(min(st))}–{short_time(max(en))}"
+        if a["num"] == "00":
+            try:
+                a["_src"] = hd.parse_src_ranges(a["attrs"].get("src"))
+            except hd.ParseError as e:
+                errs.append(f"prologue: {e}")
+                a["_src"] = []
+            continue
+        given = a["attrs"].get("src")
+        if given:
+            try:
+                g = sorted(set(hd.parse_src_ranges(given)))
+            except hd.ParseError:
+                g = []
+            if union and g != sorted(set(union)):
+                errs.append(f"act {a['num']}: src=\"{given}\" differs from the union of its sections' src ({_src_text(union)}); "
+                            "leave the act src out, it is computed")
+        if union:
+            a["attrs"]["src"] = _src_text(union)
+        a["_src"] = sorted(set(union))
+    cut = doc["meta"].get("cut") or []
+    cut_nums = []
+    for c in cut if isinstance(cut, list) else [cut]:
+        if not isinstance(c, dict) or not str(c.get("why") or "").strip() or not c.get("turns"):
+            errs.append(f"front matter cut: each entry is '- {{turns: \"103-109\", why: <reason>}}', got {str(c)[:50]}")
+            continue
+        try:
+            cut_nums += hd.parse_src_ranges(str(c["turns"]))
+        except hd.ParseError as e:
+            errs.append(f"front matter cut: {e}")
+    if cut_nums:
+        omit = str(doc["meta"].get("omit") or "")
+        doc["meta"]["omit"] = ",".join(x for x in (omit, _src_text(cut_nums)) if x)
+    doc["_cut"] = sorted(set(cut_nums))
+    return doc
+
+
+hd.parse_manuscript = parse_manuscript
+
+
+# ================================================================ writing gates (STYLE.md 3)
+
+ASK_RE = re.compile(r"묻자|물었|묻는다|묻고|되묻|질문하자|질문에")
+ANSWER_RE = re.compile(r"답한다|답했|답하자|답하며|대답")
+ATTITUDE_RE = re.compile(r"웃(?:으며|으면서|었|는다|음|어 ?보)|농담|한숨|화를 내며|목소리를 높|머뭇")
+CLAIM_VERB_RE = re.compile(r"(?:라고|다고|이라고)\s(?:본다|말한다|설명한다|덧붙인다)")
+
+
+def _names(sp: dict) -> dict:
+    """Korean name forms -> person id: the full name and the last word (the surname used after first mention)."""
+    out = {}
+    for pid, x in sp.get("_people", {}).items():
+        ko = str(x.get("ko") or "").strip()
+        if ko:
+            out[ko] = pid
+            out[ko.split()[-1]] = pid
+    return out
+
+
+def _has_name(ln: str, nm: str) -> bool:
+    """The name as a word: '황' in '소냐 황은' but not in '상황'."""
+    return re.search(rf"(?<![가-힣A-Za-z]){re.escape(nm)}(?=[은는이가을를의과와도만에께]|[\s,.)'\"]|$)", ln) is not None
+
+
+def _bigrams(s: str) -> set:
+    s = re.sub(r"[^\w가-힣]", "", s)
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def _sim(a: str, b: str) -> float:
+    x, y = _bigrams(a), _bigrams(b)
+    return 2 * len(x & y) / (len(x) + len(y)) if x and y else 0.0
+
+
+def _sections_lines(doc: dict):
+    for a in doc["acts"]:
+        for s in a["sections"]:
+            yield a, s, [ln for pl, ln in hd._body_lines({"acts": [{**a, "sections": [s], "items": [], "lead": None}]})]
+
+
+def writing_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None, run: Path) -> tuple[list[str], list[str]]:
+    errs, warns = [], []
+    names = _names(sp)
+    hosts = {pid for pid, x in sp.get("_people", {}).items() if x.get("role") == "host"}
+    who_in = {}  # turn -> set of speakers (after fixes)
+    for t in man["sections"]:
+        tt = toks(correct(t["text"], asr))
+        who_in[t["n"]] = {w for _, _, w in turn_segments(t["n"], tt, sp)}
+    # dialogue relay narration and attitude marks, every body line
+    for place, ln in hd._body_lines(doc):
+        if ASK_RE.search(ln) and (ANSWER_RE.search(ln) or "진행자" in ln or any(_has_name(ln, n) for n, p in names.items() if p in hosts)):
+            errs.append(f"{place}: the line narrates the conversation ('X가 묻자 Y가 답한다'): the lead asks, the body explains: {ln[:60]}")
+    # per section: people named must speak in the section's src; attitude marks need [laughs] in the official transcript
+    for a, s, lines in _sections_lines(doc):
+        src = set(s.get("_src") or [])
+        speakers = set().union(*[who_in.get(n, set()) for n in src]) if src else set()
+        for ln in lines:
+            for nm, pid in names.items():
+                if _has_name(ln, nm) and pid not in speakers and src:
+                    errs.append(f"section {s['num']}: '{nm}' is named but does not speak in its src ({_src_text(sorted(src))}): "
+                                f"widen src or move the line: {ln[:50]}")
+                    break
+            if ATTITUDE_RE.search(ln):
+                ok = False
+                if off and src:
+                    ranges = [official_window(off, n, 0, len(toks(correct(by_turn(man, n)["text"], asr))), pad=3) for n in src]
+                    for nm, pid in names.items():
+                        if _has_name(ln, nm):
+                            ok = ok or any(w and w[0] <= k <= w[1] and who == pid and "laugh" in mk
+                                           for k, who, mk in off["marks"] for w in ranges)
+                if not ok:
+                    errs.append(f"section {s['num']}: an attitude ('웃으며', '농담', …) needs a non-verbal mark of that person in the official "
+                                f"transcript within the section's src: {ln[:60]}")
+    # repetition: prologue vs body, act lead vs section leads, section lead vs its quotes, across acts
+    pro = [a for a in doc["acts"] if a["num"] == "00"]
+    body = [(a["num"], s["num"], ln) for a, s, lines in _sections_lines(doc) for ln in lines]
+    if pro:
+        pl = [ln for _, ln in hd._body_lines({"acts": [pro[0]]})]
+        for x in pl:
+            for an, sn, y in body:
+                if len(x) > 20 and _sim(x, y) >= 0.6:
+                    warns.append(f"prologue and {sn} say the same thing; point to the section instead of retelling: '{x[:40]}' / '{y[:40]}'")
+    for a in doc["acts"]:
+        if not a.get("lead"):
+            continue
+        for s in a["sections"]:
+            for x in a["lead"]["lines"]:
+                for y in ([s["lead"]["q"]] + s["lead"]["lines"]) if s.get("lead") else []:
+                    if _sim(x, y) >= 0.6:
+                        warns.append(f"act {a['num']} lead repeats section {s['num']} lead: '{x[:40]}' / '{y[:40]}'")
+        for s in [a] + a["sections"]:
+            lead = (s.get("lead") or {}).get("lines", [])
+            for it in s["items"]:
+                if it["type"] != "quote":
+                    continue
+                kq = " ".join(parse_quote(it)["ko"])
+                for x in lead:
+                    if _sim(x, kq) >= 0.45:
+                        warns.append(f"{s['num']}: the lead gives away the quote '{kq[:30]}…'; let the quote say it")
+    seen = {}
+    for an, sn, y in body:
+        if len(y) < 25:
+            continue
+        for (an2, sn2), ys in seen.items():
+            if an2 == an:
+                continue
+            for y2 in ys:
+                if _sim(y, y2) >= 0.62:
+                    warns.append(f"{sn2} and {sn} repeat a conclusion: '{y2[:40]}' / '{y[:40]}'; say it once")
+        seen.setdefault((an, sn), []).append(y)
+    claims = sum(1 for _, ln in hd._body_lines(doc) if CLAIM_VERB_RE.search(ln))
+    if claims > 15:
+        warns.append(f"{claims} lines end in '~라고 본다/말한다/설명한다': name the speaker once per post and let the next lines carry content")
+    # coverage: every turn is in a section src, the prologue src, omit or cut
+    covered = set()
+    for a in doc["acts"]:
+        covered |= set(a.get("_src") or [])
+    try:
+        covered |= set(hd.parse_src_ranges(str(doc["meta"].get("omit") or "")))
+    except hd.ParseError:
+        pass
+    left = [t for t in man["sections"] if t["n"] not in covered]
+    if left:
+        errs.append("turns in no section src, omit or cut: " + ", ".join(f"§{t['n']} {short_time(t['start'])}" for t in left[:12])
+                    + (" …" if len(left) > 12 else "") + " (front matter 'cut: - {turns, why}' for content left out on purpose)")
+    # causes: every cause sentence has a source (FORMAT.md 4)
+    p = run / "work" / "causes.md"
+    if p.exists():
+        cur, miss = None, []
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- \[([^\]]*)\] (.+)$", ln)
+            if m:
+                cur = (m.group(1), m.group(2))
+            elif cur and ln.strip().startswith("source:"):
+                v = ln.strip()[7:].strip()
+                if not v or (v.startswith("일반 지식") and len(v.split(":", 1)[-1].strip()) < 4):
+                    miss.append(cur)
+                elif not re.match(r"^(§\d|일반 지식|https?://|paper|논문|arXiv|blog)", v):
+                    miss.append(cur)
+                cur = None
+        for place, s_ in miss:
+            errs.append(f"{place}: a cause without a source (work/causes.md): '{s_[:50]}': write 'source: §N', a URL/paper, "
+                        "or '일반 지식: <why it is textbook>', or cut the sentence")
+    # glossary: one spelling per term
+    gp = run / "doc" / "glossary.yaml"
+    if gp.exists():
+        text = "\n".join(ln for _, ln in hd._body_lines(doc))
+        for e in hd.load_yaml_file(gp) or []:
+            for av in (e.get("avoid") or []):
+                for m in re.finditer(str(av), text):
+                    errs.append(f"glossary: '{m.group(0)}' on the page; this handout writes '{e.get('use')}' ({e.get('term')})")
+    return errs, warns
+
+
+def by_turn(man: dict, n: int) -> dict:
+    return man["sections"][n - 1]
+
+
+def caption_gates(doc: dict, figs: dict, imgs: dict) -> list[str]:
+    """Warn when a caption names a thing (a name or a number; Korean words too when 'shows' is in Korean) that
+    the manifest's 'shows' and 'what' do not list; a 'kind: chart' figure's pointer notes must read a number."""
+    warns = []
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            for it in node["items"]:
+                if it["type"] != "figure":
+                    continue
+                f = figs.get(it["arg"])
+                e = imgs.get(f["image"]) if f else None
+                if not e:
+                    continue
+                shows = (str(e.get("shows") or "") + " " + str(e.get("what") or "")).lower()
+                cap = next((l.strip() for l in it["lines"] if l.strip() and not re.match(r"^\d+\s*\|", l.strip())), "")
+                # names and numbers are compared in any language; Korean words only when 'shows' is written in Korean
+                pat = r"[A-Za-z][A-Za-z0-9.+-]{1,}|\d+(?:\.\d+)?" + (r"|[가-힣]{2,}" if re.search(r"[가-힣]", shows) else "")
+                for w in re.findall(pat, cap):
+                    w = w.rstrip(".")
+                    stem = re.sub(r"(?:은|는|이|가|을|를|의|에|에서|으로|로|와|과|도|만|이다|다|하고|한|된|이고)$", "", w.lower())
+                    if len(stem) >= 2 and stem not in shows and w.lower() not in shows and not re.fullmatch(r"[가-힣]{2}", stem):
+                        warns.append(f"figure {it['arg']}: the caption names '{w}', which images/manifest.yaml 'shows' does not list")
+                if f.get("kind") == "chart":
+                    for l in it["lines"]:
+                        if re.match(r"^\d+\s*\|", l.strip()) and not re.search(r"\d", l.split("|", 1)[1]):
+                            warns.append(f"figure {it['arg']} (chart): pointer '{l.strip()[:30]}' reads no number off the chart")
+    return warns
+
+
+def roadmap_times(html: str, doc: dict, man: dict) -> str:
+    """Fill the cover roadmap's empty page slot with each act's recording time range."""
+    by = {t["n"]: t for t in man["sections"]}
+    texts = []
+    for a in doc["acts"]:
+        src = a.get("_src") or []
+        st = [by[n]["start"] for n in src if n in by]
+        en = [by[n]["end"] for n in src if n in by]
+        texts.append(f"{short_time(min(st))}–{short_time(max(en))}" if st and en else "")
+    it = iter(texts)
+    return re.sub(r'<span class="rm-p"></span>', lambda m: f'<span class="rm-p">{html_mod.escape(next(it, ""))}</span>', html)
+
+
+def josa(word: str, with_final: str, without: str) -> str:
+    ch = word.strip()[-1:] if word.strip() else ""
+    if "가" <= ch <= "힣":
+        return with_final if (ord(ch) - 0xAC00) % 28 else without
+    return without
+
+
 _lecture_build = hd.build
 
 
@@ -667,7 +1223,10 @@ def build(run: Path):
     imgs, img_errs, img_warns = load_images(run)
     figs_list, _ = load_figures(run)
     _CTX.clear()
-    _CTX.update(speakers=sp, images=imgs, figs={f.get("name"): f for f in figs_list if isinstance(f, dict)})
+    _CTX.update(speakers=sp, images=imgs, man=man, figs={f.get("name"): f for f in figs_list if isinstance(f, dict)})
+    off = load_official(run, sp) if sp.get("_people") else None
+    if off:
+        align_official(man, asr, off)
     html, errs, warns, doc = _lecture_build(run)
     errs = list(errs) + [f"[speakers] {e}" for e in sp_errs] + [f"[asr] {e}" for e in asr_errs] + [f"[images] {e}" for e in img_errs]
     warns = list(warns) + img_warns
@@ -676,20 +1235,33 @@ def build(run: Path):
         for t in man["sections"]:
             turn_segments(t["n"], toks(correct(t["text"], asr)), sp, fx)
         errs += [f"[speakers] {e}" for e in fx]
+        if off:
+            errs += [f"[speakers] {e}" for e in official_speaker_gates(man, sp, asr, off)]
+    else:
+        warns.append("no speakers.yaml people: the official transcript was not aligned")
+    if not off:
+        warns.append(f"no {OFFICIAL.as_posix()}: quotes and speakers are checked against the ASR only")
     if isinstance(doc, dict) and doc.get("acts") is not None:
-        qe, qw, nq = quote_gates(doc, man, sp, asr)
+        qe, qw, nq = quote_gates(doc, man, sp, asr, off)
         errs += [f"[quotes] {e}" for e in qe]
         warns += qw
         doc["quotes"] = nq
         ie, iw = image_gates(run, _CTX["figs"], imgs)
         errs += [f"[images] {e}" for e in ie]
-        warns += iw
+        warns += iw + caption_gates(doc, _CTX["figs"], imgs)
+        we, ww = writing_gates(doc, man, sp, asr, off, run)
+        errs += [f"[text] {e}" for e in we]
+        warns += ww
+        if off:
+            oe, ow = official_reports(run, man, asr, off, doc)
+            errs += [f"[official] {e}" for e in oe]
+            warns += ow
         if html is not None:
             # the quote times were resolved by quote_gates: render again so the page shows each turn's time
             try:
                 html2 = hd.build_page(doc, _CTX["figs"], run, man)
                 html2 = hd.bind_math_particles(hd.thread_lines(html2))
-                html = add_cast(html2, sp)
+                html = roadmap_times(add_cast(html2, sp), doc, man)
             except hd.ParseError as e:
                 errs.append(str(e))
             errs += [f"[text] {e}" for e in text_gates(doc, html, asr)]
@@ -815,6 +1387,56 @@ def cmd_images(a) -> None:
         raise SystemExit(1)
 
 
+def cmd_fetch(a) -> None:
+    """Download an image (or render one page of a PDF at 300 dpi) into images/ and append a manifest
+    skeleton (url, page, retrieved, sha256, size). The writer fills owner, license, shows, matches_claim,
+    why and credit; the build fails until they are filled."""
+    import datetime
+    import urllib.request
+    from PIL import Image
+    run = hd.run_dir(a.run)
+    (run / "images").mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(a.url, headers={"User-Agent": "Mozilla/5.0 (handout-pipeline media fetch)"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data, ctype = r.read(), r.headers.get("Content-Type", "")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(a.url.split("?")[0]).stem)[:60] or "image"
+    if a.page or "pdf" in ctype or a.url.lower().split("?")[0].endswith(".pdf"):
+        import fitz
+        page = a.page or 1
+        d = fitz.open(stream=data, filetype="pdf")
+        name = a.name or f"{stem}-p{page:02d}.png"
+        d[page - 1].get_pixmap(dpi=300).save(str(run / "images" / name))
+        where = f"{a.url} (page {page}, rendered at 300 dpi)"
+    else:
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(ctype.split(";")[0].strip())
+        if not ext:
+            raise SystemExit(f"not an image or PDF ({ctype or 'no content type'}): {a.url}")
+        name = a.name or stem + ext
+        q = run / "images" / name
+        q.write_bytes(data)
+        if ext in (".webp", ".gif"):  # the page and the crop tool read PNG reliably
+            with Image.open(q) as im:
+                im.convert("RGB").save(q.with_suffix(".png"))
+            q.unlink()
+            name = q.with_suffix(".png").name
+        where = a.url
+    q = run / "images" / name
+    with Image.open(q) as im:
+        size = f"{im.size[0]}x{im.size[1]}"
+    p = run / "images" / "manifest.yaml"
+    old = p.read_text(encoding="utf-8") if p.exists() else ""
+    if re.search(rf"^- file: {re.escape(name)}\s*$", old, re.M):
+        print(f"images/{name} replaced; its manifest entry stays (run 'images' to update sha256 and size)")
+        return
+    today = datetime.date.today().isoformat()
+    entry = (f"- file: {name}\n  what: ''\n  shows: ''\n  matches_claim: ''\n  page: '{a.from_page or ''}'\n  url: '{where}'\n"
+             f"  owner: ''\n  license: ''\n  redistribute: unknown\n  retrieved: '{today}'\n  why: ''\n  credit: ''\n"
+             f"  sha256: {hd.sha256(q)}\n  size: {size}\n")
+    p.write_text(old.rstrip("\n") + ("\n" if old.strip() else "") + entry, encoding="utf-8")
+    print(f"images/{name} ({size}) and a manifest skeleton: fill what, shows, matches_claim, page, owner, license, "
+          "redistribute, why, credit (media/FORMAT.md 7)")
+
+
 def cmd_check(a) -> None:
     hd.cmd_check(a)
 
@@ -831,6 +1453,11 @@ def main() -> None:
                      ("build", hd.cmd_build), ("render", hd.cmd_render), ("check", hd.cmd_check)):
         p = sub.add_parser(name); p.add_argument("run"); p.set_defaults(func=fn)
     p = sub.add_parser("metrics"); p.add_argument("html"); p.set_defaults(func=hd.cmd_metrics)
+    p = sub.add_parser("fetch"); p.add_argument("run"); p.add_argument("url")
+    p.add_argument("--page", type=int, help="PDF page to render at 300 dpi")
+    p.add_argument("--name", help="file name in images/")
+    p.add_argument("--from-page", dest="from_page", help="the web page the image was found on")
+    p.set_defaults(func=cmd_fetch)
     a = ap.parse_args()
     a.func(a)
 

@@ -42,10 +42,10 @@ bash pipeline/hd.sh check runs/r01      # ALL GATES PASS
 - `WRITE.md`: 작성 절차(ingest → 회차 확인과 화자 → 녹취 읽기 → 뼈대 → 이미지 모으기 → 검산 → 원고 → 다시 읽기 → 렌더 → 쪽 보기 → 보고)
 - `STYLE.md`: lecture/STYLE.md와 다른 점(주제 구간으로 짠 막, 설명문과 인용, 화자 표시, 밖에서 모아 오는 이미지)
 - `FORMAT.md`: run 폴더, `speakers.yaml`, `asr.yaml`, 인용 블록, 이미지 매니페스트, 빌드가 막는 것
-- `md.py`, `md.sh`: 도구(ingest, turns, images, crop, sheet, build, render, check, metrics)
+- `md.py`, `md.sh`: 도구(ingest, turns, fetch, images, crop, sheet, build, render, check, metrics)
 - `media.css`: 인용 블록과 출연자 목록 양식
 
-빌드가 더하는 검사: 화자 표시와 근거, ASR 교정표와 페이지에 남은 ASR 표기, 인용(녹취의 그 차례에 같은 순서로 있는가, 화자가 맞는가, 수), 이미지 매니페스트(출처, 소유자, 라이선스, 받은 날, sha256, 해상도).
+빌드가 더하는 검사: 화자 표시와 근거, 공식 녹취록과의 대조(차례별 화자, ASR이 놓친 말, 갈리는 이름), ASR 교정표와 페이지에 남은 ASR 표기, 인용(녹취와 공식 녹취록의 그 자리에 같은 순서로 있는가, 화자, 전하는 말, 수), 차례 범위(절 `src`, `omit`, `cut`), 쓰기(대화 중계, 기록 없는 태도, 출처 없는 까닭, 용어표, 되풀이), 이미지 매니페스트(보이는 것과 주장의 대응, 출처, 소유자, 라이선스, 받은 날, sha256, 해상도).
 
 ### 설치와 실행
 
