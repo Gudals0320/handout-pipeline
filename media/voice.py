@@ -6,7 +6,10 @@ the turn under test out. For each turn the nearest reference is reported, and fo
 of the 2.5 s before and after it. A timeline gives every 0.5 s to the nearest reference voice, so the
 caller can list where the voice changes.
 
-  python voice.py <turns.json> <audio16k.wav> <out.json>
+  python voice.py <turns.json> <audio16k.wav> <out.json> [seeds.json]
+seeds.json (optional): {"<who>": [[start, end], ...]}: hand-picked clean stretches of a person's own voice; that
+person's reference is built from them instead of from the turns given to the person (which is circular when the
+diarization merged two people).
 turns.json: [{"n": 3, "start": 54.0, "end": 90.0, "who": "guest"}, ...]
 """
 import json
@@ -47,20 +50,31 @@ def main() -> None:
         m = np.mean(es, axis=0)
         return m / np.linalg.norm(m)
 
-    refs = {w: ref(w) for w in who}
+    seeds = json.load(open(sys.argv[4], encoding="utf-8")) if len(sys.argv) > 4 else {}
+    seed_ref = {}
+    for w, spans in seeds.items():
+        es = [e for e in (emb(a, b) for a, b in spans) if e is not None]
+        if es:
+            m = np.mean(es, axis=0)
+            seed_ref[w] = m / np.linalg.norm(m)
+    who = sorted(set(who) | set(seed_ref))
+    out["speakers"], out["seeded"] = who, sorted(seed_ref)
+    refs = {w: seed_ref.get(w) if w in seed_ref else ref(w) for w in who}
     for t in turns:
         if t["_e"] is None:
             out["turns"].append({"n": t["n"], "who": t["who"], "voice": None})
             continue
         sims = {}
         for w in who:
-            r = ref(w, skip=t["n"]) if w == t["who"] else refs[w]
+            r = refs[w] if (w in seed_ref or w != t["who"]) else ref(w, skip=t["n"])
             if r is not None:
                 sims[w] = float(t["_e"] @ r)
         if t["who"] in who and t["who"] not in sims:  # the speaker's only turn: nothing to compare it with
             sims = {}
         best = max(sims, key=sims.get) if sims else None
-        out["turns"].append({"n": t["n"], "who": t["who"], "voice": best, "sims": sims})
+        top = sorted(sims.values(), reverse=True)
+        out["turns"].append({"n": t["n"], "who": t["who"], "voice": best, "sims": sims,
+                             "margin": (top[0] - top[1]) if len(top) > 1 else None})
     for k, t in enumerate(turns):
         if k == 0:
             continue

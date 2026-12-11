@@ -42,7 +42,7 @@ bash pipeline/hd.sh check runs/r01      # ALL GATES PASS
 - `WRITE.md`: 작성 절차(ingest → 회차 확인과 화자 → 녹취 읽기 → 뼈대 → 이미지 모으기 → 검산 → 원고 → 다시 읽기 → 렌더 → 쪽 보기 → 보고)
 - `STYLE.md`: lecture/STYLE.md와 다른 점(주제 구간으로 짠 막, 설명문과 인용, 화자 표시, 밖에서 모아 오는 이미지)
 - `FORMAT.md`: run 폴더, `speakers.yaml`, `asr.yaml`, 인용 블록, 이미지 매니페스트, 빌드가 막는 것
-- `md.py`, `md.sh`: 도구(transcribe, transcribe-check, ingest, turns, voice, recheck, fetch, refs, images, crop, sheet, build, render, check, metrics)
+- `md.py`, `md.sh`: 도구(transcribe, transcribe-check, ingest, turns, voice, recheck, fetch, refs, review, images, crop, sheet, build, render, check, metrics)
 - `cues.yaml`: 쓰기 검사가 쓰는 말의 신호(영어와 한국어의 유보, 전하는 말, 중계 표현)와 문턱값. run의 `doc/cues.yaml`이 더하거나 바꾼다
 - `voice.py`: 선택 기능. 녹음의 목소리로 화자 경계를 확인한다(resemblyzer, 키 없음)
 - `media.css`: 인용 블록과 출연자 목록 양식

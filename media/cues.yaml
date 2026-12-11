@@ -50,13 +50,13 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bor\\b(?!\\s+(?:so|something|whatever|anything|thereabouts|less|more|two)\\b)"
   ko:
     cause:
-      - "때문|그래서|니까|해서|이유|덕분|탓|결과"
+      - "때문|그래서|니까|해서|이유|덕분|탓|결과|왜냐하면|왜냐면"
     controversy:
       - "논쟁|논란|반론|비판|이견"
     hearsay:
       - "다고(?:들)? (?:하고요|하더라|하던데|합니다|하죠|해요|하는데)|라고들 (?:하|얘기)|(?:다|라)고 하더라|사람들이 (?:\\S+ )?(?:얘기|말)하|제 기억(?:으로|에)|기억하기로"
     assent:
-      - "^(?:네|예|맞아요|맞습니다|맞죠|그렇죠|그렇습니다|그런 것 같)"
+      - "^(?:네|예|맞아요|맞습니다|맞죠|그렇죠|그렇습니다|그런 것 같|정확합니다|정확해요|그럼요)"
     record:
       - "결정했|선정했|발표했|합의했|체결했|승인했|취소했|발견했|찾아냈|뽑았"
     claim:
@@ -69,7 +69,7 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "겠(?:어|습니다|지|죠)"
     condition:     # '하면' runs through Korean speech as a connective; only the conditional forms that carry weight
       - "(?:다|라|이라|한다|된다|있다|없다)면(?=[\\s,]|$)(?!.{0,40}(?:요즘|요새|지금은|이제는|반면|오늘날))"   # '…였다면 요즘은' contrasts
-      - "않는 한|경우에만|때만|어야만"
+      - "않는 한|경우에만|때만(?!\\s*해도)|어야만"
     hedge:          # sentence-final '것 같습니다' is mostly a polite filler: neither a hedge nor a view. Hearsay and memory are hedges
       - "아마"
       - "다고(?:들)? (?:하고요|하더라|하던데|합니다|하죠|해요|하는데)|라고들 (?:하|얘기)|(?:다|라)고 하더라"   # '라고 하는' names a thing
@@ -168,27 +168,26 @@ strength:          # a weak word in the original and a strong Korean rendering o
                    #   - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder; write 언짢아했다"}
 
 limits:            # warning thresholds; each says what it guards
-  attribution_share: 0.3     # share of a section's body lines that name who said it: above it the section reads as minutes
-  attribution_min: 3         # ... and at least this many lines
   claim_verb_post: 0.6       # share of one post's lines ending in a saying verb (per post: a document ratio pushed names off claims)
-  cleft_max: 3               # '~라는 것이 X의 판단이다' lines in the document: more is a template
   table_repeat: 0.6          # share of a table's words already in the paragraph before it: filler
   quote_repeat: 0.6          # share of a quote's words already in the post before it
   latin_share: 0.2           # Latin letters among the body's letters
   since_days: 365            # a recording older than this needs 'since:' in notes.md
+  review_questions: 2        # reader questions per section in work/review.md
+  order_min_pairs: 10        # an act with this many rendered source sentences is tested for turn order
+  order_share: 0.85          # ... share of them in the talk's order
+  order_attrib: 0.15         # ... with this share of its lines naming a speaker: the act retells the talk
+  bare_section_share: 0.5    # share of an act's recording in sections without a figure
   quote_per_section: 0.7     # quotes per section at most (a ceiling, not a target)
-  why_template: 3            # quote why: lines that say nearly the same
   comma_piece_em: 12        # a comma piece narrower than this stays on the line with the next (lists of names)
   comma_join_em: 40         # ... while the two together fit this width
   assent_words: 8           # a guest's reply this short after a host's summary is assent, not a claim
   since_stale_days: 30       # a 'so far' note older than this needs a fresh look
-  join_share: 0.4            # share of sections with join=: more is a routine
   figure_minutes: 2          # a section with more recording than this and no figure lists what was looked at
   lead_repeat: 0.55          # bigram similarity of a lead line and the first lines under it: the post restates the lead
   statement_repeat: 5        # the same statement (similarity 0.5) this many times in the handout
   claim_verb_share: 0.06     # share of body lines ending in a saying/thinking verb: above it the handout reads as minutes
   follow_up_words: 12       # a host question shorter than this (or picking up the answer's words) does not open a new topic
-  quote_share: 0.3           # a guest who spoke this share of the words has at least one quote
   chart_width: 60            # a chart printed narrower than this (% of the column) has unreadable axis text
   blank_page: 0.3            # a page whose bottom this share is blank (not the last page): warning
   act_minutes: 10           # about one act per this many minutes of recording at most (STYLE.md 8)
