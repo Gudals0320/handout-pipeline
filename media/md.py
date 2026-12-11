@@ -19,6 +19,9 @@ Commands
     turns <run>                    the transcript with resolved speakers and ASR corrections -> <run>/work/turns.md
     voice <run> [--audio F]        optional: check the speakers given to turns against the recording's voices
                                    (resemblyzer in a venv of its own, ffmpeg) -> <run>/work/voice.md, cuts-voice.tsv
+    recheck <run> <MM:SS> [--len S] [--pad S]
+                                   recognize a few seconds of the recording again without context terms
+                                   (Soniox, env SONIOX_API_KEY) -> <run>/work/recheck/; fills asr-review heard: slots
     images <run>                   check images/manifest.yaml, record sha256 and size, contact sheet and 5% grids
                                    -> <run>/work/images-N.png, <run>/work/grid/
     fetch <run> <url | file> [--page N] [--name F] [--from-page URL] [--url URL]
@@ -390,6 +393,176 @@ def cmd_ingest(a) -> None:
 
 
 
+
+
+# ================================================================ recheck: recognize a short stretch again (Soniox, no context)
+
+def load_rechecks(run: Path) -> list[tuple[float, str]]:
+    out = []
+    for p in sorted((run / "work" / "recheck").glob("*.json")) if (run / "work" / "recheck").exists() else []:
+        try:
+            r = json.loads(p.read_text(encoding="utf-8"))
+            out.append((float(r["at"]), str(r["words"])))
+        except (ValueError, KeyError):
+            continue
+    return out
+
+
+def cmd_recheck(a) -> None:
+    """Cut a stretch of the run's audio and recognize it again without the run's context terms, so a word the
+    context may have pulled in (or out) is heard on its own. The result is a second reading, not proof."""
+    import os
+    import subprocess
+    import tempfile
+    import time
+    run = hd.run_dir(a.run)
+    key = os.environ.get("SONIOX_API_KEY", "").strip()
+    if not key:
+        raise SystemExit("recheck needs the environment variable SONIOX_API_KEY")
+    audio = Path(a.audio) if a.audio else next((p for p in sorted((run / "source").glob("*"))
+                                                 if p.suffix.lower() in (".mp3", ".m4a", ".wav", ".opus", ".webm", ".flac")), None)
+    if not audio or not audio.exists():
+        raise SystemExit("no audio in source/ (give --audio <file>)")
+    at = _tsec(a.at) if ":" in a.at else float(a.at)
+    start = max(0.0, at - a.pad)
+    with tempfile.TemporaryDirectory() as td:
+        clip = Path(td) / "clip.mp3"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{a.len + 2 * a.pad:.2f}",
+                        "-i", str(audio), "-ac", "1", str(clip)], check=True)
+        body, ctype = _multipart("file", clip.name, clip.read_bytes())
+        fid = _soniox("POST", "/files", key, body, ctype)["id"]
+        req = {"model": a.model, "file_id": fid, "language_hints": [x.strip() for x in a.lang.split(",") if x.strip()],
+               "enable_speaker_diarization": False}
+        tid = _soniox("POST", "/transcriptions", key, json.dumps(req).encode(), "application/json")["id"]
+        try:
+            for _ in range(120):
+                st = _soniox("GET", f"/transcriptions/{tid}", key)
+                if st.get("status") in ("completed", "error"):
+                    break
+                time.sleep(2)
+            if st.get("status") != "completed":
+                raise SystemExit(f"recheck: transcription {st.get('status')}: {st.get('error_message') or ''}")
+            tr = _soniox("GET", f"/transcriptions/{tid}/transcript", key)
+        finally:
+            for path in (f"/transcriptions/{tid}", f"/files/{fid}"):
+                try:
+                    _soniox("DELETE", path, key)
+                except SystemExit:
+                    pass
+    words = " ".join(w["w"] for w in soniox_words(tr.get("tokens") or []))
+    d = run / "work" / "recheck"
+    d.mkdir(parents=True, exist_ok=True)
+    name = _sec_hms(at).replace(":", "")
+    (d / f"{name}.json").write_text(json.dumps({"at": at, "start": start, "len": a.len + 2 * a.pad, "model": a.model,
+                                                "words": words}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"recheck {_sec_hms(start)}+{a.len + 2 * a.pad:.0f}s: {words}")
+    print(f"-> work/recheck/{name}.json (asr-review.md heard: slots near this time fill themselves when the fix is in it)")
+
+
+# ================================================================ spelled numbers (numbers.md, asr-review)
+
+_UNITS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+                                       "fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+_TENS = {w: 10 * i for i, w in enumerate("_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()) if w != "_"}
+_SCALES = {"hundred": 100, "thousand": 1000, "million": 10 ** 6, "billion": 10 ** 9, "trillion": 10 ** 12}
+_ORD = {"half": 2, "third": 3, "thirds": 3, "quarter": 4, "quarters": 4, "fifth": 5, "tenth": 10, "tenths": 10,
+        "hundredth": 100, "hundredths": 100, "thousandth": 1000, "thousandths": 1000, "millionth": 10 ** 6}
+
+
+def spelled_numbers(text: str) -> list[str]:
+    """Numbers an English speech-to-text wrote as words ('seven', 'twenty twenty', 'one one thousandth'), as digits.
+    A pair of two-digit groups ('nineteen seventy six', 'twenty twenty') is read as a year."""
+    low = text.lower().replace("-", " ")
+    # 'two point five' -> 2.5; 'twenty oh five' -> 2005
+    low = re.sub(r"\b(zero|one|two|three|four|five|six|seven|eight|nine) point (zero|one|two|three|four|five|six|seven|eight|nine)\b",
+                 lambda m: f" {_UNITS[m.group(1)]}.{_UNITS[m.group(2)]} ", low)
+    low = re.sub(r"\b(nineteen|twenty) oh (one|two|three|four|five|six|seven|eight|nine)\b",
+                 lambda m: f" {19 if m.group(1) == 'nineteen' else 20}0{_UNITS[m.group(2)]} ", low)
+    pre = [x for x in re.findall(r"\b\d+(?:\.\d+)?\b", low) if x not in re.findall(r"\b\d+(?:\.\d+)?\b", text)]
+    ws = re.findall(r"[a-z]+", low)
+    out, i = list(pre), 0
+    while i < len(ws):
+        w = ws[i]
+        if w in _ORD and i > 0 and ws[i - 1] not in _UNITS and ws[i - 1] not in _TENS:
+            out.append(str(_ORD[w]))
+            i += 1
+            continue
+        if w not in _UNITS and w not in _TENS and not (w == "a" and i + 1 < len(ws) and ws[i + 1] in _SCALES):
+            i += 1
+            continue
+        j, groups, cur = i, [], []
+        while j < len(ws) and (ws[j] in _UNITS or ws[j] in _TENS or ws[j] in _SCALES or ws[j] in _ORD
+                               or (ws[j] == "a" and j == i) or (ws[j] == "and" and cur)):
+            cur.append(ws[j])
+            j += 1
+        words = [x for x in cur if x != "and"]
+        # a year said in two parts: 'nineteen seventy six', 'twenty twenty', 'twenty oh five'
+        two = []
+        k = 0
+        while k < len(words) and len(two) < 3:
+            if words[k] in _TENS and k + 1 < len(words) and words[k + 1] in _UNITS and 0 < _UNITS[words[k + 1]] < 10:
+                two.append(_TENS[words[k]] + _UNITS[words[k + 1]]); k += 2
+            elif words[k] in _TENS or (words[k] in _UNITS and _UNITS[words[k]] >= 10):
+                two.append(_TENS.get(words[k], _UNITS.get(words[k]))); k += 1
+            else:
+                break
+        if len(two) == 2 and k == len(words) and 10 <= two[0] <= 29:
+            out.append(f"{two[0]}{two[1]:02d}")
+            i = j
+            continue
+        total, part = 0, 0
+        for x in words:
+            if x == "a":
+                part = 1
+            elif x in _UNITS:
+                if part % 10 or (part and part < 20 and _UNITS[x] < 10 and part >= 10):
+                    out.append(str(total + part)); total, part = 0, 0  # 'one one': two numbers
+                part += _UNITS[x]
+            elif x in _TENS:
+                if part % 100:
+                    out.append(str(total + part)); total, part = 0, 0
+                part += _TENS[x]
+            elif x in _SCALES:
+                if _SCALES[x] == 100:
+                    part = (part or 1) * 100
+                else:
+                    total += (part or 1) * _SCALES[x]; part = 0
+            elif x in _ORD:
+                if total + part:
+                    out.append(str(total + part))
+                out.append(str(_ORD[x])); total, part = 0, 0
+        if total + part:
+            out.append(str(total + part))
+        scale = [x for x in words if x in _SCALES and _SCALES[x] >= 1000]
+        if scale and words[0] in _UNITS:  # 'two billion' is also said as its first part
+            out.append(str(_UNITS[words[0]]))
+        i = max(j, i + 1)
+    return out
+
+
+def _ko_scaled(v: str) -> list[str]:
+    """The forms a Korean line writes a large number in: 2000000000 -> 20 (억), 2000000 -> 200 (만)."""
+    out = []
+    try:
+        n = float(v)
+    except ValueError:
+        return out
+    for unit in (10 ** 4, 10 ** 8, 10 ** 12):
+        if n >= unit:
+            q = n / unit
+            out.append(str(int(q)) if q == int(q) else f"{q:g}")
+    return out
+
+
+def numbers_in(text: str) -> list[str]:
+    """Digits as written and numbers spelled in English words, with the Korean-unit forms of large ones."""
+    base = [d.replace(",", "") for d in re.findall(r"\d+(?:[.,]\d+)*", text)] + spelled_numbers(text)
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(thousand|million|billion|trillion)\b", text, re.I):
+        v = float(m.group(1)) * _SCALES[m.group(2).lower()]
+        base.append(str(int(v)) if v == int(v) else str(v))
+    return base + [x for v in base for x in _ko_scaled(v)]
+
+
 # ================================================================ transcribe: audio -> speaker turns (Soniox)
 
 SONIOX_API = "https://api.soniox.com/v1"
@@ -655,6 +828,10 @@ def load_cues(run: Path | None = None) -> list[str]:
             else:
                 base.setdefault("page", {}).setdefault(k, []).extend(v or [])
     base["strength"] = list(base.get("strength") or []) + list(extra.get("strength") or [])
+    for e in extra.get("allow") or []:
+        if not (isinstance(e, dict) and e.get("word") and str(e.get("why") or "").strip()):
+            errs.append(f"cues: allow entries are {{word, why}} (why the word is literal in this topic): {str(e)[:60]}")
+    base["allow"] = [e for e in (base.get("allow") or []) + (extra.get("allow") or []) if isinstance(e, dict) and e.get("why")]
     base["limits"] = {**(base.get("limits") or {}), **(extra.get("limits") or {})}
 
     def comp(pats, flags=0, where=""):
@@ -680,6 +857,7 @@ def load_cues(run: Path | None = None) -> list[str]:
                                  comp([e["missing"]], 0, "strength.missing") if e.get("missing") else None,
                                  str(e.get("advice") or f"'{e['said']}' is weaker than the Korean word")))
     CUES["limits"] = base["limits"]
+    CUES["allow"] = base["allow"]
     g = globals()
     for name, key in (("ASK_RE", "narration"), ("ANSWER_RE", "answer"), ("ATTITUDE_RE", "attitude"),
                       ("CLAIM_VERB_RE", "claim_verb"), ("NARR2_RE", "narration_noun")):
@@ -1028,6 +1206,8 @@ def render_quote(it: dict) -> str:
     return ((f'<figure class="pull">\n<blockquote>\n<p>\n{ko}\n</p>\n</blockquote>\n'
             f'<figcaption><span class="who">{name}</span><span class="when">{html_mod.escape(short_time(hms(t)) if t else "")}</span></figcaption>\n')
             + (f'<p class="orig" lang="{lang_of(q["en"] or "")}">“{en}”</p>\n' if q["en"] and toks(" ".join(q["ko"])) != toks(q["en"]) else "")
+            + (f'<p class="orig">받아쓰기로만 확인한 말: {html_mod.escape(", ".join(sorted(set(it["_unverified"]))))}</p>\n'
+               if it.get("_unverified") else "")
             + '</figure>')
 
 
@@ -2029,8 +2209,12 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
                     cur = None
         out = ["# 문맥만으로 고친 ASR", "",
                "빌드가 다시 쓴다. asr.yaml에서 문맥으로만 정한 교정(check: false, 또는 ref가 'context'로 시작)이 본문이 쓰는 차례에서 바꾼 자리다.",
-               "녹음의 그 시각을 듣고 heard: 뒤에 들린 말을 적는다(예: 'heard: code', 'heard: unclear, kept as ASR'). 인용 차례의 칸이 비면 빌드가 실패한다.", ""]
+               "heard: 뒤에 확인한 것을 적는다. 녹음을 들었으면 들린 말('heard: code'), 다시 인식했으면 'recheck MM:SS: <들린 말>'",
+               "(md.sh recheck), 들을 수 없으면 'unverifiable: <까닭>'(그 말이 든 인용에 '받아쓰기로만 확인한 말' 표시가 붙는다).",
+               "다른 받아쓰기(자막, Soniox)나 recheck 결과에 고친 말이 있으면 빌드가 'auto:'로 채운다. 인용 차례의 칸이 비면 빌드가 실패한다.", ""]
         empty = 0
+        other_ = second_reading(run, man)
+        rechecks = load_rechecks(run)
         for n in sorted(used):
             t = by.get(n)
             if not t:
@@ -2040,10 +2224,27 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
                     snip = t["text"][max(0, m.start() - 30):m.end() + 30].replace("\n", " ")
                     key = f"'{m.group(0)}' -> '{e['_re'].sub(str(e['fix']), m.group(0))}' …{snip}…"
                     h = heard.get(key, "")
+                    if h.startswith("auto:"):
+                        h = ""
+                    fixw = _norm_w(str(e["fix"]))
+                    if not h and fixw:
+                        t0 = _secs(t["start"])
+                        t1 = _secs(t["end"]) if t.get("end") else t0 + 120
+                        near = _norm_w(" ".join(w for tt_, w in other_ if t0 - 5 <= tt_ <= t1 + 5))
+                        if near and fixw in near:
+                            h = f"auto: second recognizer ({other_.name}) has '{e['fix']}'"
+                        for at, words in rechecks:
+                            if not h and t0 - 5 <= at <= t1 + 5 and fixw in _norm_w(words):
+                                h = f"auto: recheck {short_time(_sec_hms(at))} has '{e['fix']}'"
                     out += [f"- [§{n} {short_time(t['start'])}] {key}", f"  heard: {h}"]
+                    if h.lower().startswith("unverifiable"):
+                        for _, it in _quote_items(doc):
+                            if at_start.get(it.get("_time")) == n and str(e["fix"]).lower() in (parse_quote(it)["en"] or "").lower():
+                                it.setdefault("_unverified", []).append(str(e["fix"]))
                     if not h:
                         if str(e["fix"]).lower() in qtext.get(n, ""):
-                            errs.append(f"§{n} (quoted): the context-only ASR fix '{m.group(0)}' -> '{e['fix']}' has no heard: slot in work/asr-review.md")
+                            errs.append(f"§{n} (quoted): the context-only ASR fix '{m.group(0)}' -> '{e['fix']}' has no heard: slot in work/asr-review.md "
+                                        "(listen; or 'md.sh recheck <run> MM:SS'; or 'unverifiable: <why>', which marks the quote)")
                         else:
                             empty += 1
         rp.write_text("\n".join(out) + "\n", encoding="utf-8")
@@ -2077,8 +2278,8 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
             src = [n for n in s.get("_src") or [] if n in by]
             spoken = {}
             for n in src:
-                for d in re.findall(r"\d+(?:[.,]\d+)*", correct(by[n]["text"], asr)):
-                    spoken.setdefault(d.replace(",", ""), []).append(n)
+                for d in numbers_in(correct(by[n]["text"], asr)):
+                    spoken.setdefault(d, []).append(n)
             lines = [l for p in _paras(s) for l in p] + [parse_quote(it)["en"] or "" for it in s["items"] if it["type"] == "quote"]
             for l in lines:
                 clean = re.sub(r"\d+(?:\.\d+)*절|§\d+|\(\d+(?:\.\d+)?절\)", " ", l)
@@ -2096,7 +2297,7 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
                         t0 = _secs(by[n]["start"])
                         t1 = _secs(by[n + 1]["start"]) if (n + 1) in by else t0 + 120
                         near = " ".join(w for t, w in other if t0 - 5 <= t <= t1 + 5)
-                        if re.search(rf"(?<![\d.,]){re.escape(d2)}(?![\d])", near.replace(",", "")):
+                        if re.search(rf"(?<![\d.,]){re.escape(d2)}(?![\d])", near.replace(",", "")) or d2 in numbers_in(near):
                             c = f"auto: second recognizer ({other.name}) also has {d2}"
                     out += [f"- [{s['num']}] {key}", f"  confirmed: {c}"]
                     if not c:
@@ -2451,6 +2652,44 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             if hits and defs and hits[0] < defs[0]:
                 warns.append(f"glossary: '{use}' is used before the line that explains it: {body[hits[0]][:50]}")
 
+    # 10. a cause cited to a turn: the turn has a causal word and shares a word with the sentence (work/causes.md)
+    cpath = run / "work" / "causes.md"
+    if cpath.exists():
+        gloss = {}
+        if gp.exists():
+            gloss = {str(e["use"]): str(e.get("term") or "") for e in (hd.load_yaml_file(gp) or [])
+                     if isinstance(e, dict) and e.get("use") and lang_of(str(e["use"])) == "ko"}
+        cur = None
+        for x in cpath.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- \[([^\]]+)\] (.+)$", x)
+            if m:
+                cur = (m.group(1), m.group(2).strip())
+                continue
+            if not (cur and x.strip().startswith("source:")):
+                continue
+            src = x.strip()[7:].strip()
+            sec, sent = cur
+            cur = None
+            if not src or re.match(r"(?:일반 지식|general|논문|paper|https?:)", src, re.I):
+                continue
+            nums = [int(v) for v in re.findall(r"§(\d+)", src.split("(")[0] if "(" in src else src)] or [int(v) for v in re.findall(r"§(\d+)", src)]
+            nums = [n for n in nums if n in by]
+            if not nums:
+                continue
+            said = " ".join(correct(by[n]["text"], asr) for n in nums)
+            causal = speech_cue("cause", said).search(said)
+            la = _anchors(re.sub(r"\d+(?:\.\d+)?절|§\d+", " ", sent), gloss)
+            sa = _anchors(said, {})
+            # word forms differ (placement / place, LLM / LLMs): a shared stem of five letters counts
+            # and an acronym matches its spelled-out words (LLM / large language models)
+            initials = "".join(w[0] for w in re.findall(r"[a-z]+", said.lower()))
+            shared = {w for w in la if any(w == v or (len(w) >= 4 and len(v) >= 4 and w[:5] == v[:5]) for v in sa)
+                      or (len(w) >= 3 and w.isalpha() and w.rstrip("s") in initials)} if la else None
+            if not causal or shared == set():
+                why = "says no 'because/so/that's why'" if not causal else f"shares none of {', '.join(sorted(la)[:4])}"
+                warns.append(f"causes.md [{sec}]: the cited turn {', '.join('§' + str(n) for n in nums)} {why}; cite the turn that "
+                             f"states this cause, or general knowledge, or cut it: {sent[:50]}")
+
     # 9. a paper with more than three authors is cited as 'A, B 외'
     for place, ln in hd._body_lines(doc):
         if re.search(r"(?:[A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'-]+)*, ){3,}[A-Z]", ln) and re.search(r"논문|\b(?:19|20)\d\d\b|et al", ln):
@@ -2482,12 +2721,35 @@ def blank_pages(run: Path) -> list[str]:
     return out
 
 
+def act_start_pages(run: Path) -> set:
+    """PDF pages (1-based) whose top holds an act head: the page before may end short by design."""
+    pdf = run / "out" / "handout.pdf"
+    hm = run / "doc" / "handout.md"
+    if not pdf.exists() or not hm.exists():
+        return set()
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        return set()
+    nums = set(re.findall(r"^# (\d\d)\s", hm.read_text(encoding="utf-8"), re.M))
+    out = set()
+    with fitz.open(pdf) as d:
+        for k, page in enumerate(d, 1):
+            m = re.match(r"\s*(\d\d)\s*(?:·|\1\s)", page.get_text())  # an act head starts its page: '00 · …', '05 05 …'
+            if m and m.group(1) in nums:
+                out.add(k)
+    return out
+
+
 def cmd_render(a) -> None:
     hd.cmd_render(a)
     run = hd.run_dir(a.run)
     fails = []
+    starts = act_start_pages(run)
     for k, blank, w in blank_pages(run):
-        if blank > limit("blank_page_fail", 0.4):
+        if k + 1 in starts:
+            print("warning: " + w + " (the next page starts an act; shorten the act's end or move its figure up if it reads badly)")
+        elif blank > limit("blank_page_fail", 0.4):
             fails.append(w)
             print("error: " + w)
         else:
@@ -2564,6 +2826,40 @@ def josa(word: str, with_final: str, without: str) -> str:
 _lecture_build = hd.build
 
 
+def allowed_words(run: Path) -> list[str]:
+    out = [str(e.get("word") if isinstance(e, dict) else e) for e in CUES.get("allow", [])]
+    gp = run / "doc" / "glossary.yaml"
+    if gp.exists():
+        out += [str(e["use"]) for e in (hd.load_yaml_file(gp) or []) if isinstance(e, dict) and e.get("use") and lang_of(str(e["use"])) == "ko"]
+    return out
+
+
+def media_check_slop(html: str) -> None:
+    """hd.check_slop over everything the reader sees (cover, cast, captions included), except words the run
+    allows: Korean forms its glossary decides ('use') and doc/cues.yaml 'allow' entries ({word, why}).
+    A phrase list bans figurative uses; the same word can be the literal term of a topic."""
+    i = html.find("<body")
+    text = html[i if i >= 0 else 0:]
+    text = re.sub(r"<style.*?</style>|<script.*?</script>", " ", text, flags=re.S)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html_mod.unescape(text)
+    allow = [w for w in _CTX.get("allow", []) if w]
+    spans = [(m.start(), m.end()) for w in allow for m in re.finditer(re.escape(w), text)]
+    hits = []
+    for pat, fix in hd.SLOP_PHRASES:
+        for m in re.finditer(pat, text, re.M):
+            if any(a <= m.start() and m.end() <= b for a, b in spans):
+                continue
+            ctx = text[max(0, m.start() - 25):m.end() + 25].replace("\n", " ")
+            hits.append(f"  '{m.group(0)}' -> {fix}: ...{ctx}... (a literal term of the topic: add it to doc/glossary.yaml "
+                        "or to 'allow' in doc/cues.yaml with why)")
+    if hits:
+        raise SystemExit("Translationese / AI-slop phrasing:\n" + "\n".join(hits))
+
+
+hd.check_slop = media_check_slop
+
+
 def build(run: Path):
     man = hd.manifest(run)
     if man.get("kind") != "media":
@@ -2575,7 +2871,8 @@ def build(run: Path):
     imgs, img_errs, img_warns = load_images(run)
     figs_list, _ = load_figures(run)
     _CTX.clear()
-    _CTX.update(speakers=sp, images=imgs, man=man, figs={f.get("name"): f for f in figs_list if isinstance(f, dict)})
+    _CTX.update(speakers=sp, images=imgs, man=man, figs={f.get("name"): f for f in figs_list if isinstance(f, dict)},
+                allow=allowed_words(run))
     off = load_official(run, sp) if sp.get("_people") else None
     if off:
         align_official(man, asr, off)
@@ -2982,6 +3279,12 @@ def main() -> None:
     p.set_defaults(func=cmd_transcribe)
     p = sub.add_parser("voice"); p.add_argument("run"); p.add_argument("--audio", help="the recording (default: the audio file in source/)")
     p.set_defaults(func=cmd_voice)
+    p = sub.add_parser("recheck"); p.add_argument("run"); p.add_argument("at", help="MM:SS or HH:MM:SS of the word")
+    p.add_argument("--len", type=float, default=8.0, help="seconds after the time (default 8)")
+    p.add_argument("--pad", type=float, default=4.0, help="seconds of context on each side (default 4)")
+    p.add_argument("--lang", default="en,ko"); p.add_argument("--model", default="stt-async-v6")
+    p.add_argument("--audio", help="the recording (default: the audio file in source/)")
+    p.set_defaults(func=cmd_recheck)
     p = sub.add_parser("fetch"); p.add_argument("run"); p.add_argument("url")
     p.add_argument("--page", type=int, help="PDF page to render at 300 dpi")
     p.add_argument("--name", help="file name in images/")

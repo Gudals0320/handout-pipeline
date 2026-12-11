@@ -29,6 +29,8 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bunless\\b"
       - "\\bas long as\\b"
       - "\\bonly when\\b"
+    cause:         # the speaker states a cause (a cause sentence cited to this turn needs one)
+      - "\\b(?:because|cause|since|so that|that's why|which means|that means|due to|leads? to|led to|results? in|the reason|in order to|therefore|thanks to|now that|so)\\b"
     relay_other:   # the words that follow are someone else's (quote gate: relay:)
       - "\\b(?:they|he|she|people|someone|everyone|team|folks)\\b(?:\\s+\\w+){0,4}?\\s+(?:say|says|said|saying|asked|asks|told|tells|(?:was|were|is|are|'re|'s) like)\\b"
       - "\\b(?:they|he|she)(?:'re|'s| were| was) like\\b"
@@ -38,6 +40,8 @@ speech:            # cues in what was said, by the language of the turn (a turn 
     either:        # alternatives ('or'): the translation keeps them as alternatives
       - "\\bor\\b"
   ko:
+    cause:
+      - "때문|그래서|니까|해서|이유|덕분|탓|결과"
     claim:
       - "생각(?:해|합니다|하는데|하거든|해요)"
       - "믿(?:어|습니다|고)"
@@ -97,6 +101,10 @@ page:              # cues in the Korean handout
     - "(?:이 절|이 막|아래|다음|위|앞)의?\\s*(?:인용|note|노트|그림|표|포스트|글|절)(?:이|가|에|은|는|에서)\\s*(?:말한다|있다|나온다|보인다|답한다|다룬다|설명한다|짚는다)"
   soft:            # softeners that keep a strong word weak ('좀 화를 냈다')
     - "좀|약간|다소|살짝|조금"
+
+allow: []         # words a phrase list bans (figurative uses) that are literal terms in this topic; a run adds
+                   # {word, why} in doc/cues.yaml, e.g. - {word: 착륙, why: "a spaceflight topic: landing is literal"}.
+                   # Korean forms its doc/glossary.yaml decides ('use') are allowed too.
 
 strength:          # a weak word in the original and a strong Korean rendering of it, checked in quotes (and in the body of the
                    # sections whose turns say it, with body: true); a run adds pairs it met in doc/cues.yaml
