@@ -15,6 +15,20 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bsomething like\\b"
       - "\\bsort of\\b"
       - "\\bI think(?=(?:\\s+\\S+){0,4}\\s+\\d)"   # 'I think' before a number: an estimate
+    claim:         # the speaker marks a view as theirs; the handout keeps whose it is (claim-as-fact check)
+      - "\\b(?:I|we) (?:think|believe|feel|guess|hope|expect)\\b"
+      - "\\bin my (?:view|opinion)\\b"
+      - "\\bmy (?:sense|bet|hope) is\\b"
+    predict:       # a forecast or a possibility; the handout keeps it a forecast
+      - "\\bwill\\b(?!\\s+(?:you|it|we|they|he|she|that|this|there)\\b)"   # not a question ('will you …')
+      - "\\b\\w+'ll\\b"
+      - "\\b(?:going to|gonna)\\b"
+      - "\\bcan (?:enable|allow|unlock|reduce|improve|increase|change|replace)\\b"
+    condition:     # a condition the statement depends on; the handout keeps it
+      - "\\bif\\b"
+      - "\\bunless\\b"
+      - "\\bas long as\\b"
+      - "\\bonly when\\b"
     relay_other:   # the words that follow are someone else's (quote gate: relay:)
       - "\\b(?:they|he|she|people|someone|everyone|team|folks)\\b(?:\\s+\\w+){0,4}?\\s+(?:say|says|said|saying|asked|asks|told|tells|(?:was|were|is|are|'re|'s) like)\\b"
       - "\\b(?:they|he|she)(?:'re|'s| were| was) like\\b"
@@ -24,6 +38,16 @@ speech:            # cues in what was said, by the language of the turn (a turn 
     either:        # alternatives ('or'): the translation keeps them as alternatives
       - "\\bor\\b"
   ko:
+    claim:
+      - "생각(?:해|합니다|하는데|하거든|해요)"
+      - "믿(?:어|습니다|고)"
+      - "(?:보|봐)(?:거든|는데|요)"
+    predict:
+      - "(?:ㄹ|을|될|할) (?:거|것)(?:예요|입니다|이다|야)"
+      - "겠(?:어|습니다|지|죠)"
+    condition:
+      - "(?:하|되|으|라|다|이|않으|있으|없으)면(?=[\\s,]|$)"
+      - "다면|않는 한"
     hedge:
       - "아마"
       - "것 같"
@@ -60,13 +84,30 @@ page:              # cues in the Korean handout
     - "전한다|전하는|옮긴다|옮긴|했다고"
   either:
     - "거나|든지|또는|혹은|이나\\s"
+  stance:          # a line that keeps a view as a view: whose, or the mood of a forecast or possibility (claim-as-fact check)
+    - "본다|봤다|보았다|보고 있|생각|전망|예상|예측|내다|기대|바란|믿|것이다|[ㄹ을] 것|겠|수 있|지 모른|듯하|듯이|로 보|처럼 보|라고|다고|에 따르면|에게는|의 판단|의 예상|의 기억|의 말로|목표|계획|하려|싶|희망|구상|가능성|일지|할지|여긴다|짐작|어림"
+  speaker_ref:     # the line is about the speakers themselves ('두 사람은 …'): their view stays theirs
+    - "두 사람|세 사람|진행자|출연자"
+  condition:       # the Korean keeps a condition
+    - "(?<![측반표전화정장단양평곡])(?<=[가-힣])면(?=[\\s,]|$)|다면|라면|않는 한|조건|경우|때에만|한해|[아어]야 "
+  meta_hedge:      # a sentence about a hedge instead of the hedge itself ("'제 생각에는'이라는 단서를 단다"): write the Korean mood
+    - "[‘'\"“][^’'\"”]{1,30}[’'\"”]\\s*(?:이)?라는\\s*(?:단서|유보|조건|토|꼬리표|전제|말)"
+    - "(?:단서|유보|꼬리표)를\\s*(?:단다|달았|붙인다|붙였|덧붙인다|덧붙였)"
+  pointer:         # a line that points at a place instead of saying the content ('이 절의 인용이 말한다', '아래 note에 있다')
+    - "(?:이 절|이 막|아래|다음|위|앞)의?\\s*(?:인용|note|노트|그림|표|포스트|글|절)(?:이|가|에|은|는|에서)\\s*(?:말한다|있다|나온다|보인다|답한다|다룬다|설명한다|짚는다)"
   soft:            # softeners that keep a strong word weak ('좀 화를 냈다')
     - "좀|약간|다소|살짝|조금"
 
 strength:          # a weak word in the original and a strong Korean rendering of it, checked in quotes (and in the body of the
                    # sections whose turns say it, with body: true); a run adds pairs it met in doc/cues.yaml
   - {said: "\\b(?:pretty|quite|fairly|somewhat|kind of|sort of|a bit|a little)\\s+\\w+", strong: "정말|매우|아주|굉장히|무척|너무|대단히", advice: "a hedged intensity ('pretty', 'quite', 'a bit') became a strong one; use '꽤', '제법', '좀'"}
-                   #   - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder; write 언짢아했다", body: true}
+  - {said: "\\bmuch of\\b", strong: "대부분", advice: "'much of' is a large part, not most; write '상당 부분'"}
+  - {said: "\\bone of the (?:main|biggest|key|most)\\b", strong: "가장(?!자리)", advice: "'one of the main …' is one of several; write '큰 차이 하나', '주된 … 가운데 하나'"}
+  - {said: "\\b(?:can|could|may|might) (?:\\w+ )?(?:reduce|improve|increase|enable|lead to|replace)\\b", missing: "수 있|[ㄹ을] 수|지도|겠|가능|ㄹ지|을지", advice: "the original says it can happen; the Korean states that it does ('~할 수 있다')"}
+                   # a pair with 'strong' warns when the Korean has the strong form; one with 'missing' warns when the Korean
+                   # lacks the form. Quotes are checked against their en line, body lines against the source sentence they
+                   # render (work/claims.md). A run adds pairs it met, e.g.
+                   #   - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder; write 언짢아했다"}
 
 limits:            # warning thresholds; each says what it guards
   attribution_share: 0.3     # share of a section's body lines that name who said it: above it the section reads as minutes
@@ -78,4 +119,10 @@ limits:            # warning thresholds; each says what it guards
   quote_share: 0.3           # a guest who spoke this share of the words has at least one quote
   chart_width: 60            # a chart printed narrower than this (% of the column) has unreadable axis text
   blank_page: 0.3            # a page whose bottom this share is blank (not the last page): warning
+  act_minutes: 10           # about one act per this many minutes of recording at most (STYLE.md 8)
+  section_minutes: 3.3       # about one section per this many minutes at most
+  page_minutes: 2            # about one A4 page per this many minutes at most
+  short_section_lines: 5     # a section with one post or fewer body lines than this is a merge candidate
+  nofig_share: 0.5           # share of the used recording in acts with no figure: above it the figures cluster in a few acts
+  join_gap_minutes: 10       # host questions this far apart in one section are two topics even with join=
   blank_page_fail: 0.4       # ... and above this share the render fails (a pushed figure or act head left half a page)

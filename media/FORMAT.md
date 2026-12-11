@@ -116,11 +116,11 @@ uncertain:                        # 누구의 말인지 보일 수 없는 차례
 - **결정 항목:** 공식 녹취록과 ASR이 다른 곳은 어느 쪽을 따를지 적는다.
 
   ```
-  - {decide: "people from EDA", official: "people from media", use: official, why: 문맥이 미디어 업계 이야기다}
+  - {decide: "people from finance", official: "people from fintech", use: official, why: 공식 녹취록은 녹음을 다듬은 것이고 앞뒤가 핀테크 이야기다}
   - {decide: "the model weights", official: "the modal weights", use: asr, why: 대화 전체가 모델 가중치를 말한다}
   ```
 
-  `use: official`이면 그 ASR 말을 공식 말로 고치는 교정이 되고, `use: asr`이면 ASR 말을 그대로 둔다. 공식 녹취록도 받아쓰기라 틀릴 수 있다. 소리와 문맥으로 정하고 `why`에 근거를 쓴다.
+  `use: official`이면 그 ASR 말을 공식 말로 고치는 교정이 되고, `use: asr`이면 ASR 말을 그대로 둔다. 공식 녹취록도 받아쓰기라 틀릴 수 있다. 소리와 문맥으로 정하고 `why`에 근거를 쓴다. 결정은 본문과 맞아야 한다. `use: official`로 고른 결정의 차례를 쓰는 절에 ASR 쪽에만 있던 말(위 예의 "finance")이 본문에 남으면 빌드가 경고한다.
 
 ## 4. 원고: `doc/handout.md`
 
@@ -136,7 +136,7 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 
 - **막 머리:** `nav`, `summary`를 쓴다. 그림이 하나도 없는 막(프롤로그 빼고)은 `nofig="<까닭>"`이 있어야 한다(빌드가 막는다). 그림 계획을 막마다 세웠다는 기록이다. 막의 `src`는 쓰지 않는다. 빌드가 막에 든 절의 `src`를 합쳐 만들고, 막 머리와 표지 목차에 녹취 시각과 차례 범위가 보인다. 프롤로그(`00`)는 자기 `src`를 쓴다.
 - **절 머리:** `## 1.2 제목 {src="17-20,34"}`. 모든 절에 `src`가 있어야 한다. 절 머리 위에 녹취 시각이 보인다(떨어진 범위는 범위마다). 막 머리는 쓴 차례의 분 수와 범위를 보인다. 본문이 이름으로 부른 사람은 그 `src` 안에서 말해야 한다.
-- **한 절은 한 주제:** 절의 `src`가 진행자의 질문 둘 이상에 답하면(질문 꼴 차례 둘 이상) 빌드가 막는다. 절을 나누거나, 한 주제인 까닭을 `join="<까닭>"`에 적는다. 막 리드와 `summary`가 그 막의 절을 하나도 가리키지 않으면 경고한다. 진행자의 개회 소개처럼 여러 절이 기대는 차례는 프롤로그나 첫 절의 `src`에 한 번만 넣고, 다른 절은 본문에서 "앞의 소개처럼"으로 가리킨다(범위 표시가 녹취 처음부터로 늘어나지 않게).
+- **한 절은 한 주제:** 절의 `src`가 진행자의 질문 둘 이상에 답하면(질문 꼴 차례 둘 이상) 빌드가 막는다. 절을 나누거나, 한 주제인 까닭을 `join="<까닭>"`에 적는다. 까닭은 두 질문이 함께 다루는 개념을 명사로 밝힌다("둘 다 X의 비용을 다룬다"). 묶은 차례가 10분 넘게 떨어져 있으면 `join`이 있어도 경고한다. 막 리드와 `summary`가 그 막의 절을 하나도 가리키지 않으면 경고한다. 진행자의 개회 소개처럼 여러 절이 기대는 차례는 프롤로그나 첫 절의 `src`에 한 번만 넣고, 다른 절은 본문에서 "앞의 소개처럼"으로 가리킨다(범위 표시가 녹취 처음부터로 늘어나지 않게).
 - **인용 블록:**
 
   ```
@@ -157,12 +157,15 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 - **본문 속 따옴표:** 포스트 안의 따옴표 인용은 25자까지다. 더 긴 말은 인용 블록으로 쓴다(빌드가 막는다).
 - **그림 캡션:** `::: figure <name>`의 첫 줄은 그 이미지가 보여 주는 것만 쓴다. 출처, 라이선스, 쪽 번호는 쓰지 않는다. 빌드가 `· 출처: <credit> (<license>)`를 붙인다. 포인터 해설 줄은 lecture와 같다. 캡션이 매니페스트의 `shows`나 `what`에 없는 이름이나 숫자를 말하면 경고한다.
 - **인과 문장과 `work/causes.md`:** 빌드가 본문의 인과 문장("때문", "그래서", "므로" 등)과 비유를 `work/causes.md`에 `- [자리] 문장` 줄로 모으고, 줄마다 `source:` 칸을 둔다. 작성자가 `source: §12`, URL, `paper`/`논문`/`arXiv`/`blog`로 시작하는 출처, 또는 `일반 지식: <교과서에 나오는 까닭>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 채운 칸은 다음 빌드에도 남는다.
-- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`plasma gun`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다.
+- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`neural network` 안의 `network`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다.
 
   ```
   - {term: inference, use: 추론, avoid: ["인퍼런스"]}
   - {term: fine-tuning, use: fine-tuning, avoid: ["파인 ?튜닝", "미세 ?조정"]}
+  - {term: GPU, use: GPU, avoid: [], define: false}
   ```
+
+  용어표의 용어는 처음 풀이하는 줄("X는 ~이다", "X(원어)") 앞에서 쓰면 경고한다. 독자가 아는 말이라 풀이가 필요 없으면 `define: false`를 단다.
 - **유보와 `work/hedges.md`:** 빌드가 본문이 쓰는 차례에서 출연자가 단 유보(`cues.yaml`의 `hedge`: "I guess", "probably", "아마", "~것 같")를 모아 줄마다 `use:` 칸을 둔다. 작성자가 `kept 3.2: ~로 추산한다`(살린 자리), `not used: <그 말을 본문에 쓰지 않음>`, `filler: <말버릇>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 원문이 "or"로 둘 중 하나를 말했는데 한국어가 둘 다 참인 것처럼 이으면 경고한다.
 
 ## 5. 수치: `doc/calc.py`
@@ -226,7 +229,14 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
   - `[speakers]`(공식 녹취록이 있을 때): 차례별 화자 대조, 공식 녹취록이 밝힌 `uncertain` 차례
   - `[official]`: `work/official-only.md`의 빈 `use:` 칸, 정하지 않은 `official-diff`(경고)
   - `[text]`(쓰기 검사): 대화 중계("~가 묻자 ~가 답했다", "X의 답은"), 진행자 줄 바로 뒤의 출연자 답 줄(경고), 기록 없는 태도(웃으며, 농담), 절의 `src`에서 말하지 않은 사람의 이름, 차례 범위(`src`, `omit`, `cut`), `causes.md`의 빈 `source:`, `glossary.yaml`의 피할 꼴과 괄호 밖 원어, `hedges.md`의 빈 `use:`, 인용 원문에 든 문맥 교정의 빈 `heard:`, 진행자가 출연자의 말을 되짚은 차례("you said …")를 진행자의 말로 쓴 줄, 리드를 되풀이하는 첫 포스트, 질문 둘 이상을 답하는 절(`join` 없이), `calc.py`의 출처 없는 `assert`
-  - 경고: 말한 사람 표시가 많은 절(본문 줄의 30% 넘게, 세 줄 이상)과 한 포스트에서 두 번, 같은 말 다섯 번, 막 리드가 가리키지 않는 절, 프롤로그와 본문·리드와 인용·다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다, 원문의 "or"를 둘 다 참으로 옮긴 인용, 세게 옮긴 말(`cues.yaml`의 `strength`), 그 절 차례에 없는 숫자, 포인터 해설 없는 그림(`no_pointers` 없이), `matches_claim`에 절 번호 없음, 좁은 도표, 말의 30% 넘게 한 출연자의 인용 없음, 페이지가 홀로 한 줄에 떼어 놓을 조각(약어 마침표, 계승 기호), 재배포할 수 없는 그림
+  - 짝 검사(alpha.4, 모두 경고): 한 쪽을 줄이는 검사마다 그 손쉬운 해법이 만드는 실패를 함께 본다.
+    - 말한 사람 표시를 줄이면 → `work/claims.md`: 본문 줄과 그 줄이 옮긴 원문 문장(같은 절 차례, 라틴 문자 낱말·숫자·용어표 용어를 드문 것일수록 무겁게 맞춘 짝)을 모아, 원문의 생각·예측 표지(`speech.*.claim`, `predict`)가 그 낱말 앞 한 마디 안에 있는데 한국어 문장(여러 줄에 걸친 문장은 이어서)에 사람도 어투(`page.stance`)도 없으면, 조건(`condition`)이 사라졌으면, 세기 쌍(`strength`)이 어긋났으면 적는다. `check:` 칸에 까닭을 쓰면 지나간다.
+    - 주제 섞임 경고를 피하려고 쪼개면 → 녹음 길이 대비 막·절 수(빌드)와 쪽 수(렌더), 포스트 하나이거나 본문 다섯 줄 미만의 절(합칠 후보).
+    - 유보와 리드 칸을 채우려 하면 → 유보에 대한 문장(`page.meta_hedge`), 자리를 가리키는 줄과 리드(`page.pointer`).
+    - `join=`으로 묶으면 → 그 절의 차례가 10분(`join_gap_minutes`) 넘게 떨어졌을 때.
+    - `nofig`로 넘기면 → 그림 없는 막이 쓴 녹취 시간의 절반(`nofig_share`)을 넘을 때, `considered.yaml`에 그 막(`act:`)의 후보가 없을 때.
+    - 그 밖: `asr.yaml`이 공식 쪽을 고른 결정(`use: official`)인데 그 절 본문에 버린 말이 남음, 공식 녹취록에 없는 인용 원문 낱말, 풀이보다 먼저 쓴 용어표 용어(풀이가 필요 없는 용어는 `define: false`), 저자 넷 이상을 다 적은 논문.
+  - 경고: 말한 사람 표시가 많은 절(본문 줄의 30% 넘게, 세 줄 이상)과 한 포스트에서 두 번, 같은 말 다섯 번, 막 리드가 가리키지 않는 절, 프롤로그와 본문·리드와 인용·다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다, 원문의 "or"를 둘 다 참으로 옮긴 인용, 세게 옮긴 말(`cues.yaml`의 `strength`), 그 절 차례에 없는 숫자, 포인터 해설 없는 그림(`no_pointers` 없이), `matches_claim`에 절 번호 없음, 좁은 도표, 말의 30% 넘게 한 출연자의 인용 없음, 페이지가 홀로 한 줄에 떼어 놓을 조각(약어 마침표, 계승 기호)
   - 렌더: 아래 30% 넘게 빈 쪽(`blank_page`, 마지막 쪽 빼고)을 경고하고, 40%가 넘으면(`blank_page_fail`) 렌더 검사가 실패한다. 그림이나 막 머리가 다음 쪽으로 밀린 자리다. 그림을 다음 포스트 뒤로 옮기거나, 폭을 줄이거나, 앞 글을 줄인다.
   - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: 말하거나 생각하는 동사로 끝나는 줄이 본문의 6%를 넘음(`claim_verb_share`), 한 사람의 이름이 본문 줄의 12%를 넘음(`name_share`), "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장이 없음.
 
@@ -234,10 +244,10 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 
 쓰기 검사가 쓰는 낱말 목록과 문턱값은 코드에 박지 않고 `media/cues.yaml`에 둔다. 목록은 특정 회차의 말이 아니라 언어의 일반 표지다. 각 키에 무엇을 잡으려는지 주석이 있다.
 
-- `speech.en`, `speech.ko`: 녹취(말)의 신호. 차례 글자의 3분의 1 이상이 한글이면 `ko`를 쓴다. `hedge`(유보), `relay_other`(다른 사람의 말을 전함), `relay_listener`(진행자가 출연자의 말을 되짚음), `either`("or").
-- `page`: 한국어 페이지의 신호. `narration`, `answer`, `narration_noun`(중계), `host_lead`, `attitude`(태도), `claim_verb`, `attrib_verb`(말한 사람 표시), `relayed`(옮긴 말임을 밝힘), `either`, `soft`(누그러뜨리는 말).
-- `strength`: 원문의 약한 말과 그것을 세게 옮긴 한국어 쌍(`{said, strong, advice, body}`). 인용에서 보고, `body: true`면 그 말을 한 절의 본문도 본다. 기본 쌍은 하나(누그러뜨린 강도 "pretty", "quite", "a bit"을 "정말", "매우"로 옮김)다. 회차마다 자주 세지는 말은 run이 더한다.
-- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_share`, `name_share`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`). 각 값의 목적이 주석에 있다.
+- `speech.en`, `speech.ko`: 녹취(말)의 신호. 차례 글자의 3분의 1 이상이 한글이면 `ko`를 쓴다. `hedge`(유보), `claim`(생각), `predict`(예측, 가능성), `condition`(조건), `relay_other`(다른 사람의 말을 전함), `relay_listener`(진행자가 출연자의 말을 되짚음), `either`("or").
+- `page`: 한국어 페이지의 신호. `narration`, `answer`, `narration_noun`(중계), `host_lead`, `attitude`(태도), `claim_verb`, `attrib_verb`(말한 사람 표시), `stance`(견해의 어투), `speaker_ref`("두 사람은"), `condition`, `meta_hedge`(유보에 대한 문장), `pointer`(자리를 가리키는 줄), `relayed`(옮긴 말임을 밝힘), `either`, `soft`(누그러뜨리는 말).
+- `strength`: 원문의 말과 그 세기를 바꾼 한국어 쌍. `{said, strong, advice}`는 한국어에 센 꼴이 있으면, `{said, missing, advice}`는 한국어에 그 꼴(예: "수 있")이 없으면 경고한다. 인용은 `en:` 줄과, 본문은 `claims.md`의 짝 원문과 맞춘다. 기본 쌍은 회차와 상관없는 것만 둔다: 누그러뜨린 강도("pretty", "a bit" → "정말", "매우"), "much of" → "대부분", "one of the main" → "가장", "can reduce" → 단정.
+- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_share`, `name_share`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
 
 run의 `doc/cues.yaml`은 같은 꼴로 쓰고, 목록은 기본 목록에 더해지고 `limits`는 바꿔 끼운다. 그 녹음에서만 쓰는 말버릇이나 번역 쌍은 run에 둔다. 여러 run에서 같은 신호가 필요하면 `media/cues.yaml`로 올리고 주석에 목적을 쓴다.
 
@@ -249,5 +259,5 @@ speech:
 strength:
   - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder than 격분; write 언짢아했다"}
 limits:
-  claim_verbs: 20
+  section_minutes: 3
 ```

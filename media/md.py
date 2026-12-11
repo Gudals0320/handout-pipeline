@@ -43,6 +43,7 @@ import hashlib
 import html as html_mod
 import importlib.util
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -671,11 +672,13 @@ def load_cues(run: Path | None = None) -> list[str]:
     CUES["page"] = {k: comp(v, 0, f"page.{k}") for k, v in (base.get("page") or {}).items()}
     CUES["strength"] = []
     for e in base["strength"]:
-        if not isinstance(e, dict) or not e.get("said") or not e.get("strong"):
-            errs.append(f"cues: strength entries are {{said, strong, advice}}: {str(e)[:60]}")
+        if not isinstance(e, dict) or not e.get("said") or not (e.get("strong") or e.get("missing")):
+            errs.append(f"cues: strength entries are {{said, strong or missing, advice}}: {str(e)[:60]}")
             continue
-        CUES["strength"].append((comp([e["said"]], re.I, "strength.said"), comp([e["strong"]], 0, "strength.strong"),
-                                 str(e.get("advice") or f"'{e['said']}' is weaker than the Korean word"), bool(e.get("body"))))
+        CUES["strength"].append((comp([e["said"]], re.I, "strength.said"),
+                                 comp([e["strong"]], 0, "strength.strong") if e.get("strong") else None,
+                                 comp([e["missing"]], 0, "strength.missing") if e.get("missing") else None,
+                                 str(e.get("advice") or f"'{e['said']}' is weaker than the Korean word")))
     CUES["limits"] = base["limits"]
     g = globals()
     for name, key in (("ASK_RE", "narration"), ("ANSWER_RE", "answer"), ("ATTITUDE_RE", "attitude"),
@@ -1894,15 +1897,8 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
         ko = " ".join(q["ko"])
         if speech_cue("either", q["en"]).search(q["en"]) and not CUES["page"]["either"].search(ko):
             warns.append(f"quote '{q['arg']}': the original gives alternatives ('or') but the Korean joins both as true; use '-거나'")
-        for en_re, ko_re, why, _ in CUES["strength"]:
-            if en_re.search(q["en"]) and ko_re.search(ko):
-                warns.append(f"quote '{q['arg']}': {why}")
-    for a, s in secs:
-        src_txt = " ".join(by[n]["text"] for n in s.get("_src") or [] if n in by)
-        for ln in [l for p in _paras(s) for l in p]:
-            for en_re, ko_re, why, body_too in CUES["strength"]:
-                if body_too and en_re.search(src_txt) and ko_re.search(ln) and not CUES["page"]["soft"].search(ln):
-                    warns.append(f"section {s['num']}: {why}: {ln[:50]}")
+        for w in strength_warnings(q["en"], ko):
+            warns.append(f"quote '{q['arg']}': {w}")
 
     # 6. repetition: a lead and the first body line of the same section; one statement made five times
     for a in doc["acts"]:
@@ -2166,6 +2162,302 @@ def polish_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | No
     return errs, warns
 
 
+
+# ================================================================ alpha.4: gates paired with the failure their fix creates
+
+def strength_warnings(said: str, ko: str) -> list[str]:
+    out = []
+    for en_re, strong, missing, why in CUES["strength"]:
+        m = en_re.search(said)
+        if not m:
+            continue
+        if strong is not None and strong.search(ko) and not CUES["page"]["soft"].search(ko):
+            out.append(f"'{m.group(0)}': {why}")
+        elif missing is not None and not missing.search(ko):
+            out.append(f"'{m.group(0)}': {why}")
+    return out
+
+
+ANCHOR_STOP = {"the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "you", "they", "but", "not",
+               "have", "has", "its", "our", "can", "will", "just", "like", "very", "also", "into", "then", "than"}
+
+
+def _anchors(s: str, gloss: dict) -> set:
+    """Words a Korean line and the English it renders share: Latin words, numbers, and glossary terms."""
+    out = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9+-]{1,}", s)}
+    out |= set(re.findall(r"\d+(?:\.\d+)?", s))
+    for use, term in gloss.items():
+        if use and use in s:
+            out |= {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9+-]{1,}", term)}
+    return {w for w in out if w not in ANCHOR_STOP and (len(w) >= 3 or w.isupper() or w.isdigit())}
+
+
+def _sentences(text: str, size: int = 25) -> list[str]:
+    """Sentences; text without punctuation (captions) is cut into overlapping windows of about 'size' words."""
+    out = []
+    for x in sentence_parts(re.sub(r"\s+", " ", text)):
+        w = x.split()
+        if len(w) < 4:
+            continue
+        if len(w) <= 1.6 * size:
+            out.append(x.strip())
+        else:
+            out += [" ".join(w[k:k + size]) for k in range(0, len(w) - size // 2, size * 4 // 5)]
+    return out
+
+
+def claim_pairs(doc: dict, man: dict, sp: dict, asr: list[dict], run: Path) -> list[tuple]:
+    """Each body line with the source sentence (in its section's turns) it most likely renders.
+    English sources: shared Latin words, numbers and glossary terms weighted by rarity; Korean sources: bigram
+    similarity. Returns (section, post lines, line index, sentence, turn, score)."""
+    gloss = {}
+    gp = run / "doc" / "glossary.yaml"
+    if gp.exists():
+        for e in hd.load_yaml_file(gp) or []:
+            if isinstance(e, dict) and e.get("use") and e.get("term") and lang_of(str(e["use"])) == "ko":
+                gloss[str(e["use"])] = str(e["term"])
+    by = {t["n"]: t for t in man["sections"]}
+    out = []
+    for a in doc["acts"]:
+        for s in a["sections"]:
+            sents = []
+            for n in s.get("_src") or []:
+                if n in by:
+                    sents += [(n, x) for x in _sentences(correct(by[n]["text"], asr))]
+            if not sents:
+                continue
+            ko_src = lang_of(" ".join(x for _, x in sents[:20])) == "ko"
+            df = {}
+            anc = []
+            for n, x in sents:
+                aa = _anchors(x, {}) if not ko_src else set()
+                anc.append(aa)
+                for w in aa:
+                    df[w] = df.get(w, 0) + 1
+            for p in _paras(s):
+                for i, ln in enumerate(p):
+                    cands = []
+                    if ln.startswith("|"):
+                        continue
+                    if ko_src:
+                        for (n, x) in sents:
+                            sc = _sim(ln, x)
+                            if sc >= 0.3:
+                                cands.append((sc, n, x, None))
+                    else:
+                        la = _anchors(ln, gloss)
+                        if not la:
+                            continue
+                        for (n, x), aa in zip(sents, anc):
+                            common = la & aa
+                            sc = sum(1 / df[w] for w in common)
+                            if len(common) >= 2 or sc >= 0.75:
+                                cands.append((sc, n, x, common))
+                    if cands:
+                        top = max(c[0] for c in cands)
+                        # near-ties: the line may render any of them; the checks look at each
+                        out.append((s, p, i, sorted([c for c in cands if c[0] >= 0.8 * top], key=lambda c: -c[0])[:4]))
+    return out
+
+
+def _scoped(sent: str, m, common, span: int = 15):
+    """The marker governs the line only when a shared word follows it within a clause's reach."""
+    if m is None:
+        return None
+    if common is None:
+        return m
+    after = [w.lower().strip(".,?!") for w in sent[m.end():].split()[:span]]
+    return m if any(any(c == w or (len(c) > 3 and c in w) for w in after) for c in common) else None
+
+
+def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None, run: Path,
+               figs: dict, imgs: dict) -> tuple[list[str], list[str]]:
+    """Each 'reduce X' gate has a partner that catches what its easy fix breaks (FORMAT.md 8):
+    fewer names -> claims become facts or lose their conditions; fewer warnings about topics -> too many small
+    sections; hedge and lead slots -> sentences about hedges and pointers instead of content."""
+    errs, warns = [], []
+    names = _names(sp)
+    by = {t["n"]: t for t in man["sections"]}
+    stance, cond_ko = CUES["page"]["stance"], CUES["page"]["condition"]
+
+    # 1. claim as fact, condition lost, strength: body lines against the source sentence they render
+    rows = ["# 주장과 조건", "",
+            "빌드가 다시 쓴다. 본문 줄과 그 줄이 옮긴 것으로 보이는 원문 문장(같은 절의 차례)이다. 원문은 생각, 예측,",
+            "조건을 표시했는데 본문 줄이 그 사람도, 전망의 어투(~로 본다, ~할 것이다, ~할 수 있다)도, 조건도 없이 평서문으로",
+            "쓴 곳을 적는다. 이름을 지워 말한 사람 표시를 줄이면 여기 걸린다. 고치거나, check: 뒤에 까닭을 적는다",
+            "('wrong pair: 다른 문장을 옮겼다', 'fact: <출처>로 확인한 사실'). 적어 둔 check:는 다음 빌드에도 남는다.", ""]
+    flagged = 0
+    seen_ln = set()
+    cp_ = run / "work" / "claims.md"
+    keep = {}
+    if cp_.exists():
+        cur = None
+        for x in cp_.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^- \[[^\]]+\] (.+)$", x)
+            if m:
+                cur = m.group(1).strip()
+            elif cur and x.strip().startswith("check:"):
+                keep[cur] = x.strip()[6:].strip()
+                cur = None
+    for s, p, i, cands in claim_pairs(doc, man, sp, asr, run):
+        a0, b0 = i, i   # a sentence may run over several lines ('…에너지가,' / '…보다 크다.')
+        while a0 > 0 and not re.search(r"[.?!]$", p[a0 - 1]):
+            a0 -= 1
+        while b0 < len(p) - 1 and not re.search(r"[.?!]$", p[b0]):
+            b0 += 1
+        ln = " ".join(p[a0:b0 + 1])
+        said_claim = said_cond = None
+        for sc, n, sent, common in cands:
+            said_claim = next((m for m in list(speech_cue("claim", sent).finditer(sent)) + list(speech_cue("predict", sent).finditer(sent))
+                               if _scoped(sent, m, common)), None)
+            said_cond = next((m for m in speech_cue("condition", sent).finditer(sent) if _scoped(sent, m, common)), None)
+            if said_claim or said_cond:
+                break
+        else:
+            sc, n, sent, common = cands[0]
+        lang = lang_of(sent)
+        owned = stance.search(ln) or any(_has_name(ln, nm) for nm in names) or CUES["page"]["speaker_ref"].search(ln) \
+            or any(any(_has_name(x, nm) for nm in names) and stance.search(x) for x in p[:a0])
+        notes = []
+        if said_claim and not owned:
+            notes.append(f"'{said_claim.group(0)}': the original is a view or forecast; the line states it as fact")
+        if said_cond and not cond_ko.search(ln) and not any(cond_ko.search(x) for x in p[max(0, a0 - 1):a0]):
+            notes.append(f"'{said_cond.group(0)}': the original has a condition the line drops")
+        if lang == "en":
+            notes += [w for w in strength_warnings(sent, ln) if not (said_claim and said_claim.group(0) in w)]
+        if notes:
+            flagged += 1
+            who = ", ".join(sorted({w for _, _, w in turn_segments(n, toks(correct(by[n]["text"], asr)), sp)}))
+            if ln in seen_ln:
+                continue
+            seen_ln.add(ln)
+            c = keep.get(ln, "")
+            rows += [f"- [{s['num']}] {ln}", f"  원문 §{n} {short_time(by[n]['start'])} ({who}): {sent[:220]}"]
+            rows += [f"  - {x}" for x in notes] + [f"  check: {c}"]
+            if not c:
+                warns.append(f"section {s['num']}: {notes[0]} (§{n}): {ln[:50]} (work/claims.md)")
+    (run / "work").mkdir(exist_ok=True)
+    (run / "work" / "claims.md").write_text("\n".join(rows + ["", f"{flagged} line(s)."]) + "\n", encoding="utf-8")
+
+    # 2. size: acts, sections by the recording's length; one-post and short sections are merge candidates
+    used = sorted({n for a in doc["acts"] for n in (a.get("_src") or [])})
+    mins = (_secs(man["sections"][-1]["end"]) - _secs(man["sections"][0]["start"])) / 60 if man.get("sections") else 0
+    nacts = sum(1 for a in doc["acts"] if a["num"] != "00")
+    nsec = sum(len(a["sections"]) for a in doc["acts"] if a["num"] != "00")
+    if mins:
+        amax = max(2, math.ceil(mins / limit("act_minutes", 10)))
+        smax = max(3, math.ceil(mins / limit("section_minutes", 3.3)))
+        if nacts > amax or nsec > smax:
+            warns.append(f"size: {nacts} acts and {nsec} sections for {mins:.0f} minutes (at most about {amax} and {smax}, STYLE.md 8): "
+                         "merge sections that answer one question; a short topic is a post in a neighbouring section")
+    for a in doc["acts"]:
+        for s in a["sections"]:
+            posts = list(_paras(s))
+            nlines = sum(len(p) for p in posts)
+            if a["num"] != "00" and (len(posts) <= 1 or nlines < limit("short_section_lines", 5)):
+                warns.append(f"section {s['num']}: {len(posts)} post(s), {nlines} body lines: a merge candidate (STYLE.md 8)")
+
+    # 3. sentences about a hedge, and lines that point at a place instead of saying the content
+    for place, ln in hd._body_lines(doc):
+        if CUES["page"]["meta_hedge"].search(ln):
+            warns.append(f"{place}: a sentence about a hedge; carry it in the Korean mood ('~로 본다', '~쯤', '~일 것이다'): {ln[:50]}")
+        if CUES["page"]["pointer"].search(ln):
+            warns.append(f"{place}: the line points at a place ('below', 'this section's quote') instead of saying it: {ln[:50]}")
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            ld = node.get("lead") or {}
+            for x in [ld.get("q", "")] + list(ld.get("lines", [])):
+                if x and (CUES["page"]["pointer"].search(x) or CUES["page"]["meta_hedge"].search(x)):
+                    warns.append(f"{node['num']}: the lead points at a place or a hedge instead of answering: {x[:50]}")
+
+    # 4. asr.yaml decisions the body contradicts: a word the decision rejected is still in that section
+    for e in asr:
+        if not e.get("_decision") or e.get("use") != "official":
+            continue
+        rejected = {w for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{1,}", str(e.get("decide") or ""))} - \
+                   {w for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{1,}", str(e.get("official") or ""))}
+        rejected = {w for w in rejected if w.lower() not in ANCHOR_STOP}
+        if not rejected:
+            continue
+        for a in doc["acts"]:
+            for s in a["sections"]:
+                if not any(n in by and str(e.get("decide")) in by[n]["text"] for n in s.get("_src") or []):
+                    continue
+                for ln in [l for p in _paras(s) for l in p]:
+                    hit = [w for w in rejected if re.search(rf"(?<![A-Za-z]){re.escape(w)}(?![A-Za-z])", ln)]
+                    if hit:
+                        warns.append(f"section {s['num']}: asr.yaml chose '{e.get('official')}' over '{e.get('decide')}', "
+                                     f"but the body still says '{hit[0]}': {ln[:50]}")
+
+    # 5. quotes follow the official transcript where it differs from the ASR
+    if off:
+        for place, it in _quote_items(doc):
+            if "_time" not in it:
+                continue
+            q = parse_quote(it)
+            qt = toks(correct(q["en"], asr))
+            t = next((x for x in man["sections"] if x["start"] == it["_time"]), None)
+            if not t:
+                continue
+            tt = toks(correct(t["text"], asr))
+            r, span = match_span(qt, tt)
+            w = official_window(off, t["n"], span[0], span[1], pad=max(6, len(qt) // 2)) if span else None
+            if not w:
+                continue
+            ow = set(off["toks"][w[0]:w[1]])
+            joined = "".join(off["toks"][w[0]:w[1]])
+            extra = [x for x in qt if x not in ow and x not in joined]
+            if extra:
+                warns.append(f"quote '{q['arg']}': '{' '.join(extra[:5])}' is not in the official transcript there; "
+                             "write the official words where the ASR is noisy")
+
+    # 6. join: host questions far apart in one section are two topics
+    for a in doc["acts"]:
+        for s in a["sections"]:
+            if not str(s["attrs"].get("join") or "").strip():
+                continue
+            src = [n for n in s.get("_src") or [] if n in by]
+            if src and _secs(by[max(src)]["start"]) - _secs(by[min(src)]["start"]) > 60 * limit("join_gap_minutes", 10):
+                warns.append(f"section {s['num']}: join= ties turns {short_time(by[min(src)]['start'])} and "
+                             f"{short_time(by[max(src)]['start'])}, more than {limit('join_gap_minutes', 10):.0f} minutes apart; split it")
+
+    # 7. figures spread over the recording: acts with no figure hold at most half the used time
+    tot = _minutes(used, man) or 1
+    bare = [a for a in doc["acts"] if a["num"] != "00" and str(a["attrs"].get("nofig") or "").strip()]
+    bare_min = sum(_minutes(list(a.get("_src") or []), man) for a in bare)
+    if bare and bare_min / tot > limit("nofig_share", 0.5):
+        warns.append(f"acts with no figure ({', '.join(a['num'] for a in bare)}) hold {bare_min} of {tot} minutes: "
+                     "look again (curves the speakers drew, figures from their papers, openly licensed reproductions) "
+                     "and list what you looked at in images/considered.yaml with 'act:'")
+    cp = run / "images" / "considered.yaml"
+    seen_acts = {str(e.get("act")) for e in (hd.load_yaml_file(cp) or []) if isinstance(e, dict) and e.get("act")} if cp.exists() else set()
+    miss = [a["num"] for a in bare if a["num"] not in seen_acts]
+    if miss:
+        warns.append(f"nofig acts {', '.join(miss)}: images/considered.yaml lists no candidate with act: for them")
+
+    # 8. a glossary term used before the line that explains it
+    gp = run / "doc" / "glossary.yaml"
+    if gp.exists():
+        body = [ln for _, ln in hd._body_lines(doc)]
+        for e in hd.load_yaml_file(gp) or []:
+            if not isinstance(e, dict) or not e.get("use") or e.get("define") is False:
+                continue
+            use, term = str(e["use"]), str(e.get("term") or "")
+            pat = rf"(?<![A-Za-z가-힣]){re.escape(use)}"
+            hits = [i for i, ln in enumerate(body) if re.search(pat, ln)]
+            defs = [i for i in hits if re.search(pat + r"(?:\([^)]*\))?(?:은|는|이란|란|이라는 것은)\s", body[i])
+                    and re.search(r"(?:이다|뜻한다|가리킨다|말한다|부른다|일이다|것이다)[.]?$", body[i])
+                    or (term and re.search(pat + r"\s?\(" + re.escape(term), body[i], re.I))]
+            if hits and defs and hits[0] < defs[0]:
+                warns.append(f"glossary: '{use}' is used before the line that explains it: {body[hits[0]][:50]}")
+
+    # 9. a paper with more than three authors is cited as 'A, B 외'
+    for place, ln in hd._body_lines(doc):
+        if re.search(r"(?:[A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'-]+)*, ){3,}[A-Z]", ln) and re.search(r"논문|\b(?:19|20)\d\d\b|et al", ln):
+            warns.append(f"{place}: a paper cited with four or more authors; write the first two and '외': {ln[:50]}")
+    return errs, warns
+
+
 def blank_pages(run: Path) -> list[str]:
     """Pages whose text ends early (more than 30% of the text area blank), except the last."""
     try:
@@ -2200,9 +2492,20 @@ def cmd_render(a) -> None:
             print("error: " + w)
         else:
             print("warning: " + w)
+    more = []
+    mp = run / "source" / "manifest.json"
+    npages = len(list((run / "out" / "pages").glob("p*.png")))
+    if mp.exists() and npages:
+        secs_ = json.loads(mp.read_text(encoding="utf-8")).get("sections") or []
+        mins = (_secs(secs_[-1]["end"]) - _secs(secs_[0]["start"])) / 60 if secs_ else 0
+        pmax = math.ceil(mins / limit("page_minutes", 2)) if mins else 0
+        if pmax and npages > pmax:
+            more.append(f"{npages} pages for {mins:.0f} minutes (at most about {pmax}, STYLE.md 8): merge small sections, cut repetition")
+            print("warning: " + more[-1])
     rj = run / "out" / "render.json"
     if rj.exists():  # a half-empty page fails the render gate that check reads
         r = json.loads(rj.read_text(encoding="utf-8"))
+        r["warnings"] = [w for w in r.get("warnings", []) if "pages for" not in w] + more
         r["errors"] = [e for e in r.get("errors", []) if "is blank" not in e] + fails
         rj.write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -2302,6 +2605,9 @@ def build(run: Path):
         errs += [f"[text] {e}" for e in we]
         warns += ww
         pe, pw = polish_gates(doc, man, sp, asr, off, run, _CTX["figs"], imgs)
+        errs += [f"[text] {e}" for e in pe]
+        warns += pw
+        pe, pw = pair_gates(doc, man, sp, asr, off, run, _CTX["figs"], imgs)
         errs += [f"[text] {e}" for e in pe]
         warns += pw
         if off:
