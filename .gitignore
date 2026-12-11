@@ -1,0 +1,6 @@
+runs/
+work/
+publish/
+__pycache__/
+*.pyc
+.venv/

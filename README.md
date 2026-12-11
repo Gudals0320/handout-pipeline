@@ -1,0 +1,47 @@
+# handout-pipeline
+
+강의나 강연의 원문(녹취 텍스트와 그림)에서 학습 핸드아웃(오프라인 HTML과 A4 PDF)을 만드는 파이프라인이다. 에이전트(LLM 작성자)가 문서의 절차를 따라 원고를 쓰고, 도구가 빌드하고 검사한다.
+
+원문의 성격에 따라 파이프라인을 나눈다.
+
+| 폴더 | 원천 | 상태 |
+|---|---|---|
+| `lecture/` | 교안(슬라이드)이 있는 정규 강의: 녹취 + 슬라이드 그림 | 사용 중 |
+| `media/` | 교안이 없는 팟캐스트, 유튜브 영상, 대담: 여러 화자의 녹취 | 준비 중 |
+
+## lecture
+
+- `WRITE.md`: 작성 절차(ingest → 노트 → 뼈대 → 그림 자르기 → 검산 → 원고 → 빌드 → 다시 읽기 → 렌더 → 쪽 보기 → 검사 → 보고)
+- `STYLE.md`: 글의 기준(바닥부터 쌓는 설명, 진짜 동기, 원천 표기, 그림 선택)
+- `FORMAT.md`: 원고 형식과 빌드가 막는 것
+- `hd.py`, `hd.sh`: 도구(ingest, grid, build, render, check, metrics, publish)
+- `handout.css`: 고정 양식
+
+### 설치와 실행
+
+작업 폴더에 `lecture/`를 `pipeline/`이라는 이름으로 복사한다. 문서와 도구는 `pipeline/` 경로를 기준으로 쓰여 있다.
+
+```bash
+cp -r lecture <workspace>/pipeline
+cd <workspace>
+bash pipeline/hd.sh help
+bash pipeline/hd.sh ingest <원문.md> runs/r01
+# WRITE.md의 절차대로 runs/r01/doc/에 원고를 쓴 뒤
+bash pipeline/hd.sh render runs/r01
+bash pipeline/hd.sh check runs/r01      # ALL GATES PASS
+```
+
+필요한 것: [uv](https://docs.astral.sh/uv/)(hd.sh가 PyYAML, Pillow, Playwright, PyMuPDF를 불러 쓴다), Playwright Chromium, bash.
+
+원문 md는 녹취 절(`### §N [시각]`)과 그 사이의 그림 링크(`![설명](images/…)`)로 이루어진다. 시각이 없거나 그림이 없는 원문도 받는다(FORMAT.md, STYLE.md 3.8).
+
+## 판 번호
+
+- 저장소 전체가 하나의 판 번호를 쓴다(semver). 각 파이프라인 폴더의 `VERSION`에 그 판이 적힌다.
+- 이 파이프라인으로 만든 문서는 만든 판을 지닌다(예: 문서 머리의 `파이프라인 ver.0.2.0`). 파이프라인이 바뀌면 판을 올리고, 이미 만든 문서는 제 판을 그대로 둔다.
+- 고침(문서 규칙이나 검사의 수정)은 patch, 새 파이프라인이나 새 기능은 minor를 올린다. 시험판은 `-alpha.N`을 붙인다.
+- 바뀐 내용은 `CHANGELOG.md`에 적는다.
+
+## 담지 않는 것
+
+강의 원문, 슬라이드, 만든 핸드아웃은 이 저장소에 넣지 않는다. 각자의 작업 폴더(`runs/`)에 둔다.
