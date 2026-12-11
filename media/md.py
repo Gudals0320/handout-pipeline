@@ -1417,7 +1417,7 @@ def render_quote(it: dict) -> str:
 
 
 def _with_credit(it: dict) -> dict:
-    """The figure caption the reader sees: the writer's line, then the credit and licence from the image manifest."""
+    """The figure caption the reader sees: the writer's line, then the credit and license from the image manifest."""
     figs = _CTX.get("figs") or {}
     imgs = _CTX.get("images") or {}
     f = figs.get(it["arg"])
@@ -3985,16 +3985,16 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                                  "the speaker's word, or give why: and the field's standard name with its source")
                     break
 
-    # 50. a figure candidate turned down for its licence: images may be used inside (redistribute: no)
+    # 50. a figure candidate turned down for its license: images may be used inside (redistribute: no)
     seen_c = set()
     for c in consid:
         why_c = str((c or {}).get("why") or "") if isinstance(c, dict) else ""
         if re.search(r"(?i)해상도|\bpx\b|resolution|구독|subscription|paywall|403|접근|access|받지 못|못 받", why_c) \
                 and not re.search(r"(?i)저작권|라이선스|라이센스|copyright|licen[cs]e|redistribut|all rights", why_c):
-            continue   # turned down for access or resolution, not for its licence
+            continue   # turned down for access or resolution, not for its license
         if isinstance(c, dict) and c.get("page") and c["page"] not in seen_c and not seen_c.add(c["page"]) and re.search(r"(?i)저작권|라이선스|라이센스|copyright|licen[cs]e|"
                                                               r"redistribut|all rights reserved", str(c.get("why") or "")):
-            warns.append(f"images/considered.yaml: '{str(c.get('what') or c['page'])[:40]}' was turned down for its licence; an image "
+            warns.append(f"images/considered.yaml: '{str(c.get('what') or c['page'])[:40]}' was turned down for its license (manifest field license:); an image "
                          "with redistribute: no may still be used in the handout (FORMAT.md 7): fetch it unless something else rules it out")
 
     # 51. one measure, two values in a section: say what each value measures (scale, definition, period)
