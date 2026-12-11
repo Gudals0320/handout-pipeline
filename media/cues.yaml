@@ -5,6 +5,8 @@
 
 speech:            # cues in what was said, by the language of the turn (a turn with Hangul in a third of its letters is ko)
   en:
+    relay_source:   # the speaker passes on what they read or saw
+      - "\\bI (?:read|saw) (?:it |that )?(?:in|on)\\b|\\b[Oo]n (?:their|the) website\\b|\\b[Aa]ccording to (?:an?|the) (?:article|report)\\b"
     hedge:         # the speaker marks a statement as uncertain; the handout keeps it (work/hedges.md)
       - "\\bI guess\\b"
       - "\\bmaybe\\b"
@@ -49,6 +51,8 @@ speech:            # cues in what was said, by the language of the turn (a turn 
     either:        # alternatives ('or'): the translation keeps them as alternatives; 'or so', 'or something' are estimates
       - "\\bor\\b(?!\\s+(?:so|something|whatever|anything|thereabouts|less|more|two)\\b)"
   ko:
+    relay_source:   # the speaker passes on what they read or saw (a site, an article)
+      - "홈페이지에서|기사에서|기사를 보|책에서 (?:보|읽)|보도에서|뉴스에서|봤는데|봤더니|읽었는데|나와 있더라|라고 나오"
     cause:
       - "때문|그래서|니까|해서|이유|덕분|탓|결과|왜냐하면|왜냐면"
     controversy:
@@ -70,6 +74,7 @@ speech:            # cues in what was said, by the language of the turn (a turn 
     condition:     # '하면' runs through Korean speech as a connective; only the conditional forms that carry weight
       - "(?:다|라|이라|한다|된다|있다|없다)면(?=[\\s,]|$)(?!.{0,40}(?:요즘|요새|지금은|이제는|반면|오늘날))"   # '…였다면 요즘은' contrasts
       - "않는 한|경우에만|때만(?!\\s*해도)|어야만"
+      - "만약(?:에)?|만일|(?:다|라)고 (?:치면|하면)|(?:ㄴ|는|한|된)다 치면"   # supposition: '만약에 …', '… 다 치면'
     hedge:          # sentence-final '것 같습니다' is mostly a polite filler: neither a hedge nor a view. Hearsay and memory are hedges
       - "아마"
       - "다고(?:들)? (?:하고요|하더라|하던데|합니다|하죠|해요|하는데)|라고들 (?:하|얘기)|(?:다|라)고 하더라"   # '라고 하는' names a thing
@@ -115,7 +120,7 @@ page:              # cues in the Korean handout
   speaker_ref:     # the line is about the speakers themselves ('두 사람은 …'): their view stays theirs
     - "두 사람|세 사람|진행자|출연자"
   condition:       # the Korean keeps a condition
-    - "(?<![측반표전화정장단양평곡])(?<=[가-힣])면(?=[\\s,]|$)|다면|라면|않는 한|조건|경우|때에만|한해|[아어]야 "
+    - "(?<![측반표전화정장단양평곡])(?<=[가-힣])면(?=[\\s,]|$)|다면|라면|않는 한|조건|경우|때에만|한해|[아어]야 |만약|만일|치면|가정"
   meta_hedge:      # a sentence about a hedge instead of the hedge itself ("'제 생각에는'이라는 단서를 단다"): write the Korean mood
     - "[‘'\"“][^’'\"”]{1,30}[’'\"”]\\s*(?:이)?라는\\s*(?:단서|유보|조건|토|꼬리표|전제|말)"
     - "(?:단서|유보|꼬리표)를\\s*(?:단다|달았|붙인다|붙였|덧붙인다|덧붙였)"
@@ -181,6 +186,7 @@ limits:            # warning thresholds; each says what it guards
   quote_per_section: 0.7     # quotes per section at most (a ceiling, not a target)
   comma_piece_em: 12        # a comma piece narrower than this stays on the line with the next (lists of names)
   comma_join_em: 40         # ... while the two together fit this width
+  answer_words: 60          # a guest's answer this long to a host's question should be rendered somewhere in its section
   assent_words: 8           # a guest's reply this short after a host's summary is assent, not a claim
   since_stale_days: 30       # a 'so far' note older than this needs a fresh look
   figure_minutes: 2          # a section with more recording than this and no figure lists what was looked at
