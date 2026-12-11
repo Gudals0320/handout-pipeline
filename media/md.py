@@ -900,6 +900,20 @@ def _thread_segments(inner: str):
 
 hd._thread_segments = _thread_segments
 
+_lecture_lint = hd.manuscript_lint
+
+
+def _media_lint(text: str):
+    """A quote's original lines are the speaker's words: several sentences may share one orig: line."""
+    errs, warns = _lecture_lint(text)
+    body = text.split("\n---", 1)[1] if text.startswith("---") else text
+    orig_no = {no for no, line in enumerate(body.split("\n"), 1) if re.match(r"\s*(?:orig|en):", line)}
+    errs = [e for e in errs if not (re.match(r"line ~(\d+): two sentences", e) and int(re.match(r"line ~(\d+)", e).group(1)) in orig_no)]
+    return errs, warns
+
+
+hd.manuscript_lint = _media_lint
+
 # ================================================================ language cues (media/cues.yaml, doc/cues.yaml)
 
 CUES_FILE = HERE / "cues.yaml"
@@ -1417,8 +1431,8 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
             errs.append(f"{where}: no quotation marks inside a quote block (the page adds them)")
         if lang_of(q["en"]) == "ko" and lang_of(" ".join(q["ko"])) != "ko":
             errs.append(f"{where}: the original line is Korean but the shown lines are not")
-        if re.search(r"\d(?!\d*\s?(?:상|차|단계|세대|번째|기|호|위))", q["en"]) or \
-                re.search(r"\d(?!\d*\s?(?:상|차|단계|세대|번째|기|호|위))", " ".join(q["ko"])):
+        nq = CUES["page"]["not_quantity"]   # stage and ordinal names (2상, 9번 염색체, 3차) are names, not quantities
+        if re.search(r"\d", nq.sub(" ", q["en"])) or re.search(r"\d", nq.sub(" ", " ".join(q["ko"]))):
             warns.append(f"{where}: a number in a quote; numbers go in the body, a quote carries an attitude or judgement")
         qt = toks(correct(q["en"], asr))
         if len(qt) > QUOTE_MAX_WORDS:
@@ -1453,6 +1467,26 @@ def quote_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | Non
                 errs.append(f"{where}: the line skips '{skipped[:60]}', which hedges or conditions what is quoted; keep it in")
             elif not re.search(r"…|\.\.\.", q["en"]):
                 warns.append(f"{where}: the line skips '{skipped[:50]}' without '…'; mark the cut")
+        if lang_of(q["en"]) == "ko":
+            # Korean orig: lines are shown as they are: every word is the turn's (after asr.yaml); only fillers may go
+            ops = difflib.SequenceMatcher(None, tt[span[0]:span[1]], qt, autojunk=False).get_opcodes()
+            seg_ = tt[span[0]:span[1]]
+            changed = [(" ".join(seg_[i1:i2]), " ".join(qt[j1:j2])) for op, i1, i2, j1, j2 in ops if op in ("replace", "insert")]
+            dropped = [w for op, i1, i2, j1, j2 in ops if op == "delete" for k, w in enumerate(seg_[i1:i2], i1)
+                       if w not in KO_FILLER and not (k > 0 and seg_[k - 1] == w) and not (k + 1 < len(seg_) and seg_[k + 1] == w)]
+            if changed:
+                errs.append(f"{where}: the orig: words differ from turn §{t['n']}: " + "; ".join(f"'{b}' for '{a}'" if a else f"'{b}' added"
+                            for a, b in changed[:3]) + ". Korean quotes are shown as spoken: correct a mishearing in asr.yaml "
+                            "(with ref), otherwise quote the words as they are")
+            elif dropped and not re.search(r"…|\.\.\.", q["en"]):
+                errs.append(f"{where}: the orig: line leaves out '{' '.join(dropped[:4])}' of turn §{t['n']}; only fillers may go "
+                            "silently (mark any other cut with '…')")
+        if q["relay"] and lang_of(t["text"]) == "ko":
+            ctx_ = " ".join(x["text"] for x in turns if t["n"] - 2 <= x["n"] <= t["n"])
+            rs = _ko_stems(q["relay"]) | _anchors(q["relay"], {})
+            if rs and not rs & (_ko_stems(ctx_) | _anchors(ctx_, {})):
+                errs.append(f"{where}: relay: '{q['relay']}' names no one the turn names; use the turn's own words for whose words "
+                            "they are (a mood the speaker describes is their own account, not a relay)")
         src = place_src.get(place) or set()
         if place != "00" and t["n"] not in src:
             errs.append(f"{where}: turn §{t['n']} is not in the src of {place} ({hd.rec_text(sorted(src), man) or 'no src'})")
@@ -2679,6 +2713,9 @@ KO_JOSA = re.compile(r"(?:으로써|으로서|에서는|에서도|이라는|이�
 KO_VERBAL = re.compile(r"(?:다|요|니다|어요|아요|죠|지요|고|는데|니까|어서|아서|면|지만|으며|하는|되는|하고|해서|했던|하던|된|한|할|될|던)$")
 
 
+KO_FILLER = {"그", "이", "저", "뭐", "어", "음", "아", "이제", "인제", "막", "그냥", "뭔가", "그런", "요", "네", "예"}
+
+
 def _ko_stems(s: str) -> set:
     """Korean content words, particles off and verb forms dropped, cut to four syllables (compounds vary)."""
     out = set()
@@ -2829,6 +2866,17 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
         if said_cond and not cond_ko.search(ln) and not any(cond_ko.search(x) for x in p[max(0, a0 - 1):a0]):
             notes.append(f"'{said_cond.group(0)}': the original has a condition the line drops")
         notes += [w for w in strength_warnings(sent, ln) if not (said_claim and said_claim.group(0) in w)]
+        hs = speech_cue("hearsay", sent).search(sent)
+        if hs and _scoped(sent, hs, common) and not CUES["page"]["hearsay"].search(ln) and not stance.search(ln):
+            notes.append(f"'{hs.group(0)}': the speaker passes on what others say or recalls it; the line gives it as fact or as "
+                         "the speaker's own estimate ('~라고들 한다', '~로 기억한다')")
+        hosts_ = {pid for pid, x in sp.get("_people", {}).items() if x.get("role") == "host"}
+        tw_ = {w for _, _, w in turn_segments(n, toks(correct(by[n]["text"], asr)), sp)}
+        nxt = by.get(n + 1)
+        if tw_ and tw_ <= hosts_ and nxt and len(toks(nxt["text"])) <= limit("assent_words", 8) \
+                and speech_cue("assent", nxt["text"]).search(nxt["text"].strip()):
+            notes.append(f"the words are the host's summary (§{n}); the guest only agreed (§{n + 1}: '{nxt['text'].strip()[:30]}'). "
+                         "Give the summary to the host, or write that the guest agreed")
         if notes:
             flagged += 1
             who = ", ".join(sorted({w for _, _, w in turn_segments(n, toks(correct(by[n]["text"], asr)), sp)}))
@@ -3363,6 +3411,104 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
             if secn not in looked:
                 warns.append(f"figure {f_.get('name')}: matches_claim says the claim is not visible; look for an image that shows it "
                              f"and list what you looked at in images/considered.yaml with section: {secn or '<N>'}")
+
+    # 37. generalisations in the headline and leads ('가장 많이', '대부분', 'most'): the answer needs a turn or a source
+    gen = CUES["page"]["generalisation"]
+    heads_ = [("headline", str(doc["meta"].get("headline") or "").replace("|", " ").replace("*", ""))]
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            ld = node.get("lead") or {}
+            heads_ += [(str(node.get("num")), x) for x in [ld.get("q", "")] + list(ld.get("lines") or [])]
+    outline_t = (run / "work" / "outline.md").read_text(encoding="utf-8") if (run / "work" / "outline.md").exists() else ""
+    for where_, x in heads_:
+        m_ = gen.search(x or "")
+        if m_ and not any(x[:12] in ol and "§" in ol for ol in outline_t.splitlines()):
+            warns.append(f"{where_}: '{m_.group(0)}' generalises; stand it on a turn (work/outline.md: the line with §N) or a sourced "
+                         f"note, or say less: {x[:50]}")
+
+    # 38. the same source sentence rendered in two sections; a body line next to a quote that says the same
+    rendered = {}
+    for s, p, i, cands in claim_pairs(doc, man, sp, asr, run):
+        sc0, n0, sent0, _ = cands[0]
+        rendered.setdefault((n0, sent0[:80]), set()).add(s["num"])
+    for (n0, sent0), where_ in rendered.items():
+        if len(where_) >= 2:
+            warns.append(f"sections {', '.join(sorted(where_))} both render §{n0} '{sent0[:40]}': say it once and refer back")
+    for a, s in secs_:
+        its = s["items"]
+        for k, it in enumerate(its):
+            if it["type"] != "quote":
+                continue
+            qk = " ".join(parse_quote(it)["ko"])
+            qs_ = _ko_stems(qk) | _anchors(qk, {})
+            for nb in (its[k - 1] if k else None, its[k + 1] if k + 1 < len(its) else None):
+                for ln in (nb or {}).get("lines") or [] if (nb or {}).get("type") == "para" else []:
+                    ls_ = _ko_stems(ln) | _anchors(ln, {})
+                    if len(qs_) >= 3 and len(qs_ & ls_) >= max(3, 0.6 * min(len(qs_), len(ls_))):
+                        warns.append(f"section {s['num']}: the line next to quote '{parse_quote(it)['arg']}' says what the quote says: {ln[:50]}")
+
+    # 39. a 'so far' note ('2026년 4월까지 … 없다') dated well before the build: check it again
+    import datetime as _dt
+    today_ = _dt.date.today()
+    for a, s in secs_ + [(a, a) for a in doc["acts"]]:
+        for it in s["items"]:
+            if it["type"] != "note":
+                continue
+            nt = " ".join(it.get("lines") or [])
+            for m_ in re.finditer(r"(20\d\d)년\s?(\d{1,2})월(?:\s?\d{1,2}일)?\s?(?:말\s?)?(?:까지|현재|기준)|"
+                                  r"(?:as of|until|through)\s+(?:\w+\s)?(20\d\d)", nt):
+                y = int(m_.group(1) or m_.group(3))
+                mo = int(m_.group(2) or 12)
+                age = (today_ - _dt.date(y, min(max(mo, 1), 12), 28)).days
+                if age > limit("since_stale_days", 30):
+                    warns.append(f"{s['num']}: the note says '{m_.group(0)}', {age} days before this build; check what has happened since")
+
+    # 40. figures: most of them pointerless photos; an act whose central mechanism has no diagram, structure or data figure
+    fig_names = [it.get("arg") for a in doc["acts"] for node in [a] + a["sections"] for it in node["items"] if it["type"] == "figure"]
+    plain = [nm for nm in fig_names if nm in (figs or {}) and not (figs[nm].get("anno")) and figs[nm].get("kind") != "chart"]
+    if len(fig_names) >= 4 and len(plain) * 2 > len(fig_names):
+        warns.append(f"{len(plain)} of {len(fig_names)} figures are photos without pointers ({', '.join(plain[:5])}): the reader learns "
+                     "how things look, not how they work. Look for diagrams, structures and data figures of each act's central mechanism "
+                     "(STYLE.md 7) and record the search in images/considered.yaml with 'act:'")
+    diag = CUES["page"]["diagram"]
+    for a in doc["acts"]:
+        if a["num"] == "00" or a["attrs"].get("nofig"):
+            continue
+        names_ = [it.get("arg") for node in [a] + a["sections"] for it in node["items"] if it["type"] == "figure"]
+        if any((figs or {}).get(nm, {}).get("anno") or (figs or {}).get(nm, {}).get("kind") == "chart" for nm in names_):
+            continue
+        hits = [c for c in consid if isinstance(c, dict) and (str(c.get("act")) == a["num"] or str(c.get("section") or "").split(".")[0] == a["num"].lstrip("0"))
+                and diag.search(" ".join(str(c.get(k) or "") for k in ("what", "why", "searched")))]
+        if not hits:
+            warns.append(f"act {a['num']}: no figure explains its mechanism (all photos or none); search for a diagram, structure or "
+                         "data figure of it and list the candidates in images/considered.yaml with 'act:' (STYLE.md 7)")
+
+    # 41. an ASR correction from one Korean spelling of a foreign name to another needs the spelling's source
+    for e in asr:
+        a_, f_ = str(e.get("asr") or ""), str(e.get("fix") or "")
+        if re.fullmatch(r"[가-힣 ]{2,}", re.sub(r"[\\()?|]", "", a_)) and re.fullmatch(r"[가-힣 ]{2,}", f_) and \
+                re.sub(r"[^가-힣]", "", a_) != re.sub(r"[^가-힣]", "", f_) and \
+                difflib.SequenceMatcher(None, re.sub(r"\W", "", a_), f_).ratio() >= 0.5 and not str(e.get("ko_ref") or "").strip() \
+                and lang_of(str(e.get("ref") or "")) != "ko":
+            warns.append(f"asr.yaml '{a_}' -> '{f_}': a change between two Korean spellings needs ko_ref: a Korean page that writes "
+                         "it so, or '표기 규칙: <rule>' (외래어 표기법)")
+
+    # 42. an anno box edge that cuts a word of a PDF figure (the page's words saved by fetch)
+    for f_ in (figs or {}).values():
+        wp = run / "images" / (Path(str(f_.get("image") or "x")).stem + ".words.json")
+        if not wp.exists():
+            continue
+        words_ = json.loads(wp.read_text(encoding="utf-8"))
+        for an in f_.get("anno") or []:
+            if not isinstance(an, dict) or len(an.get("box") or []) != 4:
+                continue
+            l, t, r, b = an["box"]
+            cut = [w[4] for w in words_ if (
+                (w[0] < l < w[2] or w[0] < r < w[2]) and w[1] < b and t < w[3]) or (
+                (w[1] < t < w[3] or w[1] < b < w[3]) and w[0] < r and l < w[2])]
+            if cut:
+                warns.append(f"figure {f_.get('name')} box {an.get('n')}: its edge cuts '{' '.join(cut[:4])}'; move the edge into the "
+                             "space between words")
 
     # 12. a crop from a PDF page whose embedded picture is small: the render's pixels are not the picture's
     for f_ in (figs or {}).values():
@@ -4050,6 +4196,20 @@ def _polite_get(url: str, req) -> tuple[bytes, str]:
     raise last
 
 
+def _svg_to_png(data: bytes, out: Path, width: int) -> None:
+    """Render an SVG at the given width on white (headless Chromium through Playwright)."""
+    import base64
+    from playwright.sync_api import sync_playwright
+    src = "data:image/svg+xml;base64," + base64.b64encode(data).decode()
+    with sync_playwright() as p:
+        b = hd.launch(p)   # the same browser the render step finds
+        pg = b.new_page(viewport={"width": width, "height": 800})
+        pg.set_content(f'<html><body style="margin:0;background:#fff"><img id="i" src="{src}" style="width:{width}px;display:block"></body></html>')
+        pg.wait_for_function("document.getElementById('i').complete")
+        pg.locator("#i").screenshot(path=str(out))
+        b.close()
+
+
 def cmd_fetch(a) -> None:
     """Download an image (or render one page of a PDF at 300 dpi) into images/ and append a manifest
     skeleton (url, page, retrieved, sha256, size). The writer fills owner, license, shows, matches_claim,
@@ -4063,7 +4223,7 @@ def cmd_fetch(a) -> None:
     local = Path(a.url[7:].lstrip("/") if a.url.startswith("file://") else a.url)
     if local.exists():  # a file the writer downloaded in a browser; --url records where it came from
         data = local.read_bytes()
-        ctype = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ctype = {".svg": "image/svg+xml", ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                  ".webp": "image/webp", ".gif": "image/gif"}.get(local.suffix.lower(), "")
         a.url = a.source_url or ""
         if not a.url:
@@ -4089,6 +4249,11 @@ def cmd_fetch(a) -> None:
         name = (a.name if a.name.lower().endswith(".png") else Path(a.name).stem + ".png") if a.name else f"{stem}-p{page:02d}.png"
         d[page - 1].get_pixmap(dpi=300).save(str(run / "images" / name))
         where = f"{a.url} (page {page}, rendered at 300 dpi)"
+        # the page's words with their boxes (percent of the page): the build checks that no anno box edge cuts a word
+        W_, H_ = d[page - 1].rect.width, d[page - 1].rect.height
+        words_ = [[round(w[0] / W_ * 100, 2), round(w[1] / H_ * 100, 2), round(w[2] / W_ * 100, 2), round(w[3] / H_ * 100, 2), w[4]]
+                  for w in d[page - 1].get_text("words")]
+        (run / "images" / (Path(name).stem + ".words.json")).write_text(json.dumps(words_, ensure_ascii=False), encoding="utf-8")
         widths = []
         for img in d[page - 1].get_images(full=True):
             try:
@@ -4096,6 +4261,11 @@ def cmd_fetch(a) -> None:
             except Exception:
                 pass
         raster = max(widths) if widths else 0
+    elif "svg" in ctype or a.url.lower().split("?")[0].endswith(".svg") or (local.exists() and local.suffix.lower() == ".svg"):
+        # a vector drawing: render it at print width instead of judging it by its nominal pixel size
+        name = (Path(a.name).stem if a.name else stem) + ".png"
+        _svg_to_png(data, run / "images" / name, int(getattr(a, "width", 0) or 2400))
+        where = f"{a.url} (SVG rendered at {int(getattr(a, 'width', 0) or 2400)} px wide)"
     else:
         ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(ctype.split(";")[0].strip())
         if not ext:
@@ -4177,6 +4347,7 @@ def main() -> None:
     p = sub.add_parser("fetch"); p.add_argument("run"); p.add_argument("url")
     p.add_argument("--page", type=int, help="PDF page to render at 300 dpi")
     p.add_argument("--name", help="file name in images/")
+    p.add_argument("--width", type=int, default=0, help="render width in px for an SVG (default 2400)")
     p.add_argument("--from-page", dest="from_page", help="the web page the image was found on")
     p.add_argument("--url", dest="source_url", help="with a local file: the address it was downloaded from")
     p.set_defaults(func=cmd_fetch)

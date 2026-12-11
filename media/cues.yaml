@@ -32,6 +32,10 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bonly when\\b"
     cause:         # the speaker states a cause (a cause sentence cited to this turn needs one)
       - "\\b(?:because|cause|since|so that|that's why|which means|that means|due to|leads? to|led to|results? in|the reason|in order to|therefore|thanks to|now that|so)\\b"
+    hearsay:       # the speaker passes on what others say, or recalls from memory
+      - "\\b(?:they say|people say|I(?:'ve| have) heard|reportedly|if I remember|I recall|as I recall|I think it was)\\b"
+    assent:        # a short yes to the host's summary (claims: the summary is not the guest's claim)
+      - "^(?:yes|yeah|yep|right|exactly|sure|absolutely|correct|that's right)\\b"
     record:        # the speaker reports a record (an institution's decision, a date, a finding): the page verifies it or gives it to them
       - "\\b(?:decided|signed|selected|chose|announced|approved|cancell?ed|agreed|awarded|funded|launched|found|discovered)\\b"
     controversy:   # the talk names a dispute; the page gives each side with a source
@@ -49,11 +53,14 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "때문|그래서|니까|해서|이유|덕분|탓|결과"
     controversy:
       - "논쟁|논란|반론|비판|이견"
+    hearsay:
+      - "다고(?:들)? (?:하고요|하더라|하던데|합니다|하죠|해요|하는데)|라고들 (?:하|얘기)|(?:다|라)고 하더라|사람들이 (?:\\S+ )?(?:얘기|말)하|제 기억(?:으로|에)|기억하기로"
+    assent:
+      - "^(?:네|예|맞아요|맞습니다|맞죠|그렇죠|그렇습니다|그런 것 같)"
     record:
       - "결정했|선정했|발표했|합의했|체결했|승인했|취소했|발견했|찾아냈|뽑았"
     claim:
       - "생각(?:해|합니다|하는데|하거든|해요)"
-      - "것 같(?:아요|습니다|다|은데|거든)"     # in Korean speech '것 같다' marks a view far more than doubt
       - "(?:라고|다고) (?:봅니다|봐요|본다)"
       - "믿(?:어|습니다|고)"
       - "(?:보|봐)(?:거든|는데|요)"
@@ -63,8 +70,11 @@ speech:            # cues in what was said, by the language of the turn (a turn 
     condition:     # '하면' runs through Korean speech as a connective; only the conditional forms that carry weight
       - "(?:다|라|이라|한다|된다|있다|없다)면(?=[\\s,]|$)"
       - "않는 한|경우에만|때만|어야만"
-    hedge:          # '것 같' is a view marker (claim), not a hedge: on every sentence of some speakers it would be noise
+    hedge:          # sentence-final '것 같습니다' is mostly a polite filler: neither a hedge nor a view. Hearsay and memory are hedges
       - "아마"
+      - "다고(?:들)? (?:하고요|하더라|하던데|합니다|하죠|해요|하는데)|라고들 (?:하|얘기)|(?:다|라)고 하더라"   # '라고 하는' names a thing
+      - "사람들이 (?:\\S+ )?(?:얘기|말)하"
+      - "제 기억(?:으로|에)|기억하기로|기억(?:이 나|으로는)"
       - "글쎄"
       - "모르겠"
       - "지도 몰라"
@@ -121,10 +131,18 @@ page:              # cues in the Korean handout
     - "(?:라는|다는|는) (?:것|게)이? \\S+(?: \\S+)?의 (?:판단|예측|제안|주장|생각|짐작|전망|설명|평가|입장)이다"
   guideline:       # words of the writing guide that leak into the reader's page (cover, intro, leads)
     - "바닥부터|숨은 타협|리드 질문|장면을 세우|게이트"
+  not_quantity:    # numbers that name a stage or an ordinal, not a quantity (quotes may carry them)
+    - "\\d+\\s?(?:상|차|단계|세대|번째|학년|회차|기|호|위)|\\d+\\s?번\\s?(?:염색체|타자|채널|트랙|국도)|\\b(?:[Pp]hase|[Ss]tage|[Ll]evel|[Gg]rade)\\s?[0-9IV]+\\b|\\d+(?:st|nd|rd|th)\\b"
+  generalisation:  # a lead or headline that generalises: it needs a turn or a source
+    - "가장 (?:많|크|길|오래|큰|비싼|어려운|중요)|대부분|언제나|항상|모든 |어디에 쓰|\\b(?:most|always|never|every|all of)\\b"
+  hearsay:         # the page marks words passed on from others
+    - "(?:다|라)고들|(?:다|라)고 한다|흔히|알려져|업계|통계|기억(?:한다|으로)|어림"
+  diagram:         # a figure that explains: diagram, structure, data
+    - "도식|모식|구조|도표|그래프|단면|그림 ?\\d|[Ff]ig(?:ure)?\\.? ?\\d|diagram|structure|schematic|chart|plot|PDB|SVG|map"
   correction:      # a note that corrects or qualifies a statement (record conflict with an unattributed body line)
     - "실제로는|기록(?:은|으로는|에는|상)|공식 (?:값|기록|발표)|아니라 |와 다르|과 다르|달리 |바로잡|정정"
-  meta_doc:        # lines about the document instead of its subject
-    - "이 (?:문서|글|핸드아웃|자료)(?:는|에서|의)|회색 (?:설명|상자)|각 절의 (?:설명|note)|아래 (?:절|설명)에서"
+  meta_doc:        # lines about the document instead of its subject, and about how it was written
+    - "인식기|받아쓰기|자동 자막|\\bASR\\b|본문(?:은|에서는?) .{0,30}(?:썼다|적었다|옮겼다)|이 (?:문서|글|핸드아웃|자료)(?:는|에서|의)|회색 (?:설명|상자)|각 절의 (?:설명|note)|아래 (?:절|설명)에서"
   mechanism:       # a line that explains how one thing leads to another (answers a 'why' lead without '그래서')
     - "(?:면|수록)\\s.*(?:진다|된다|난다|는다|한다|든다|커진다|줄어든다)[.]?$|므로|기 때문|탓에|덕분에|그 결과|따라서|어서\\s"
   soft:            # softeners that keep a strong word weak ('좀 화를 냈다')
@@ -158,6 +176,8 @@ limits:            # warning thresholds; each says what it guards
   since_days: 365            # a recording older than this needs 'since:' in notes.md
   quote_per_section: 0.7     # quotes per section at most (a ceiling, not a target)
   why_template: 3            # quote why: lines that say nearly the same
+  assent_words: 8           # a guest's reply this short after a host's summary is assent, not a claim
+  since_stale_days: 30       # a 'so far' note older than this needs a fresh look
   join_share: 0.4            # share of sections with join=: more is a routine
   figure_minutes: 2          # a section with more recording than this and no figure lists what was looked at
   lead_repeat: 0.55          # bigram similarity of a lead line and the first lines under it: the post restates the lead
