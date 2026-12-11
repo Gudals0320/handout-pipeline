@@ -13,6 +13,7 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bcould (?:have|be)\\b"
       - "\\bI don't know\\b"
       - "\\bsomething like\\b"
+      - "\\bor so\\b"
       - "\\bsort of\\b"
       - "\\bI think(?=(?:\\s+\\S+){0,4}\\s+\\d)"   # 'I think' before a number: an estimate
     claim:         # the speaker marks a view as theirs; the handout keeps whose it is (claim-as-fact check)
@@ -31,17 +32,21 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "\\bonly when\\b"
     cause:         # the speaker states a cause (a cause sentence cited to this turn needs one)
       - "\\b(?:because|cause|since|so that|that's why|which means|that means|due to|leads? to|led to|results? in|the reason|in order to|therefore|thanks to|now that|so)\\b"
+    controversy:   # the talk names a dispute; the page gives each side with a source
+      - "\\b(?:controvers\\w*|debated?|disputed?|skeptic\\w*|criticis\\w*|pushback)\\b"
     relay_other:   # the words that follow are someone else's (quote gate: relay:)
       - "\\b(?:they|he|she|people|someone|everyone|team|folks)\\b(?:\\s+\\w+){0,4}?\\s+(?:say|says|said|saying|asked|asks|told|tells|(?:was|were|is|are|'re|'s) like)\\b"
       - "\\b(?:they|he|she)(?:'re|'s| were| was) like\\b"
     relay_listener: # a host retells what the guest said before ('you said ...'): the account is the guest's
       - "\\byou (?:said|told|mentioned|were saying)\\b"
       - "\\bas you said\\b"
-    either:        # alternatives ('or'): the translation keeps them as alternatives
-      - "\\bor\\b"
+    either:        # alternatives ('or'): the translation keeps them as alternatives; 'or so', 'or something' are estimates
+      - "\\bor\\b(?!\\s+(?:so|something|whatever|anything|thereabouts|less|more|two)\\b)"
   ko:
     cause:
       - "때문|그래서|니까|해서|이유|덕분|탓|결과"
+    controversy:
+      - "논쟁|논란|반론|비판|이견"
     claim:
       - "생각(?:해|합니다|하는데|하거든|해요)"
       - "믿(?:어|습니다|고)"
@@ -99,6 +104,18 @@ page:              # cues in the Korean handout
     - "(?:단서|유보|꼬리표)를\\s*(?:단다|달았|붙인다|붙였|덧붙인다|덧붙였)"
   pointer:         # a line that points at a place instead of saying the content ('이 절의 인용이 말한다', '아래 note에 있다')
     - "(?:이 절|이 막|아래|다음|위|앞)의?\\s*(?:인용|note|노트|그림|표|포스트|글|절)(?:이|가|에|은|는|에서)\\s*(?:말한다|있다|나온다|보인다|답한다|다룬다|설명한다|짚는다)"
+  plan:            # a plan, mission, product or prediction (an old recording needs a 'since' note)
+    - "계획|예정|하려 한다|하려고|할 것이다|할 계획|목표로|추진 중|준비 중|진행 중|내다본다|들어선다면"
+  controversy:     # the page names a controversy: both sides need a source
+    - "논쟁|논란|이견|반론|반발|엇갈린|의견이 갈"
+  false_colour:    # an image whose colours are not what the eye would see (manifest what/shows/credit)
+    - "[Ff]alse.?colou?r|[Ee]nhanced.?colou?r|[Cc]olori[sz]ed|[Ss]tretched|가색|합성 색|색 강조"
+  cleft:           # the attribution template '~라는 것이 X의 판단이다' (a partner of the name limits)
+    - "(?:라는|다는|는) (?:것|게)이? \\S+(?: \\S+)?의 (?:판단|예측|제안|주장|생각|짐작|전망|설명|평가|입장)이다"
+  guideline:       # words of the writing guide that leak into the reader's page (cover, intro, leads)
+    - "바닥부터|숨은 타협|리드 질문|장면을 세우|게이트"
+  mechanism:       # a line that explains how one thing leads to another (answers a 'why' lead without '그래서')
+    - "(?:면|수록)\\s.*(?:진다|된다|난다|는다|한다|든다|커진다|줄어든다)[.]?$|므로|기 때문|탓에|덕분에|그 결과|따라서|어서\\s"
   soft:            # softeners that keep a strong word weak ('좀 화를 냈다')
     - "좀|약간|다소|살짝|조금"
 
@@ -108,7 +125,7 @@ allow: []         # words a phrase list bans (figurative uses) that are literal 
 
 strength:          # a weak word in the original and a strong Korean rendering of it, checked in quotes (and in the body of the
                    # sections whose turns say it, with body: true); a run adds pairs it met in doc/cues.yaml
-  - {said: "\\b(?:pretty|quite|fairly|somewhat|kind of|sort of|a bit|a little)\\s+\\w+", strong: "정말|매우|아주|굉장히|무척|너무|대단히", advice: "a hedged intensity ('pretty', 'quite', 'a bit') became a strong one; use '꽤', '제법', '좀'"}
+  - {said: "\\b(?:pretty|quite|fairly|somewhat|a bit|a little)\\s+\\w+", strong: "정말|매우|아주|굉장히|무척|너무|대단히", advice: "a hedged intensity ('pretty', 'quite', 'a bit') became a strong one; use '꽤', '제법', '좀'"}
   - {said: "\\bmuch of\\b", strong: "대부분", advice: "'much of' is a large part, not most; write '상당 부분'"}
   - {said: "\\bone of the (?:main|biggest|key|most)\\b", strong: "가장(?!자리)", advice: "'one of the main …' is one of several; write '큰 차이 하나', '주된 … 가운데 하나'"}
   - {said: "\\b(?:can|could|may|might) (?:\\w+ )?(?:reduce|improve|increase|enable|lead to|replace)\\b", missing: "수 있|[ㄹ을] 수|지도|겠|가능|ㄹ지|을지", advice: "the original says it can happen; the Korean states that it does ('~할 수 있다')"}
@@ -120,6 +137,14 @@ strength:          # a weak word in the original and a strong Korean rendering o
 limits:            # warning thresholds; each says what it guards
   attribution_share: 0.3     # share of a section's body lines that name who said it: above it the section reads as minutes
   attribution_min: 3         # ... and at least this many lines
+  claim_verb_post: 0.6       # share of one post's lines ending in a saying verb (per post: a document ratio pushed names off claims)
+  name_per_post: 2           # lines of one post that name the same speaker
+  cleft_max: 3               # '~라는 것이 X의 판단이다' lines in the document: more is a template
+  table_repeat: 0.6          # share of a table's words already in the paragraph before it: filler
+  quote_repeat: 0.6          # share of a quote's words already in the post before it
+  latin_share: 0.2           # Latin letters among the body's letters
+  since_days: 365            # a recording older than this needs 'since:' in notes.md
+  figure_minutes: 2          # a section with more recording than this and no figure lists what was looked at
   lead_repeat: 0.55          # bigram similarity of a lead line and the first lines under it: the post restates the lead
   statement_repeat: 5        # the same statement (similarity 0.5) this many times in the handout
   claim_verb_share: 0.06     # share of body lines ending in a saying/thinking verb: above it the handout reads as minutes

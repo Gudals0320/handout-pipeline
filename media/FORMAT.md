@@ -14,6 +14,7 @@ runs/<이름>/
   images/        모아 온 이미지 원본, manifest.yaml, considered.yaml(보고 고르지 않은 이미지)
   work/          notes.md, outline.md, turns.md(turns가 만든다), 확인용 그림
                  build가 만들고 작성자가 칸을 채우는 것: causes.md, hedges.md, asr-review.md, official-only.md
+                 작성자가 쓰는 계획: notes.md(since: 포함), outline.md, mechanisms.md
                  build가 만드는 보고: official-diff.md / voice가 만드는 보고: voice.md, cuts-voice.tsv
   out/           handout.html, handout.pdf, pages/pNN.png, check.json
 ```
@@ -59,6 +60,7 @@ people:
   - id: kim                       # 인용 블록이 쓰는 이름(소문자, 숫자, -, _)
     name: Jane Kim                # 원어 이름
     ko: 제인 김                   # 문서가 쓰는 한글 이름
+    ko_basis: "<한글로 쓴 페이지 URL> | 표기 규칙: 외래어 표기법"   # 한글 표기의 근거(없으면 경고)
     role: guest                   # host(진행) | guest(출연) | other
     about: 어느 연구소의 공동창업자   # 표지 "말하는 사람" 줄의 한 줄 소개
     evidence:                     # 이 표시를 이 사람으로 본 근거(차례 번호와 시각, 공식 녹취록, URL)
@@ -119,6 +121,8 @@ uncertain:                        # 누구의 말인지 보일 수 없는 차례
   3. **듣기:** 녹음을 들을 수 있으면 들린 말을 적는다(`heard: code`, `heard: unclear, kept as ASR`). 공식 녹취록이 있으면 그 자리를 읽는다.
   4. **확인할 수 없음:** `heard: unverifiable: <까닭>`. 그 교정형이 든 인용에는 "받아쓰기로만 확인한 말: …" 줄이 보인다.
 
+  `recheck`의 `--engine whisper`(faster-whisper, 로컬, 키 없음, `--whisper-model` 기본 small)는 다른 인식기라 Soniox 재인식보다 강한 증거다. 결과는 `work/recheck/HHMMSS-w.json`에 남고, `numbers.md`의 `confirmed:` 칸도 같은 때의 재인식 결과로 채워진다. 세 인식기가 모두 같게 틀리는 말은 이 방법으로 잡지 못한다.
+
   교정형이 인용 원문에 들어가는 자리의 칸이 비면 빌드가 막고, 나머지는 경고한다. 자동 자막은 이런 교정이 수십 개가 될 수 있다.
 - **결정 항목:** 공식 녹취록과 ASR이 다른 곳은 어느 쪽을 따를지 적는다.
 
@@ -164,7 +168,18 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 - **본문 속 따옴표:** 포스트 안의 따옴표 인용은 25자까지다. 더 긴 말은 인용 블록으로 쓴다(빌드가 막는다).
 - **그림 캡션:** `::: figure <name>`의 첫 줄은 그 이미지가 보여 주는 것만 쓴다. 출처, 라이선스, 쪽 번호는 쓰지 않는다. 빌드가 `· 출처: <credit> (<license>)`를 붙인다. 포인터 해설 줄은 lecture와 같다. 캡션이 매니페스트의 `shows`나 `what`에 없는 이름이나 숫자를 말하면 경고한다.
 - **인과 문장과 `work/causes.md`:** 빌드가 본문의 인과 문장("때문", "그래서", "므로" 등)과 비유를 `work/causes.md`에 `- [자리] 문장` 줄로 모으고, 줄마다 `source:` 칸을 둔다. 작성자가 `source: §12`, URL, `paper`/`논문`/`arXiv`/`blog`로 시작하는 출처, 또는 `일반 지식: <교과서에 나오는 까닭>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 채운 칸은 다음 빌드에도 남는다. `§N`을 댄 줄은 그 차례가 실제로 까닭을 말하는지 본다. 차례에 까닭의 말("because", "so", "that's why", "때문", "그래서")이 없거나, 문장의 원어·숫자·용어와 겹치는 말이 없으면 경고한다. 차례를 대는 것만으로 지어낸 인과가 지나가지 않게 한다.
-- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`neural network` 안의 `network`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다.
+- **메커니즘 계획: `work/mechanisms.md`.** 작성자가 뼈대를 짤 때 쓴다(WRITE.md 3절). 본문이 옮기는 주장마다 한 항목이다.
+
+  ```
+  - [2.1] claim: 새 음극 소재가 충전 시간을 줄였다
+    mechanism: 입자가 작으면 리튬 이온이 고체 속을 확산할 거리가 짧아진다(확산 시간은 거리의 제곱에 비례)
+    source: 일반 지식 | <논문, URL>
+    where: 확산 시간은 거리의 제곱에 비례하므로
+  - [4.3] none: 자금과 팀 이야기라 메커니즘이 없다
+  ```
+
+  빌드가 경고한다: 본문 네 줄 이상인 절에 항목이 없음, `mechanism:`이나 `source:`가 빔, `where:`의 구절이 그 절의 본문·note·캡션에 없음, 출처가 일반 지식인데 장치나 고유한 이름을 말함(그 장치의 논문이 필요하다).
+- **용어표: `doc/glossary.yaml`.** 원천 용어마다 문서가 쓰는 꼴과 피할 꼴(정규식)을 적는다. 피할 꼴이 본문에 나오면 빌드가 막는다. `use`가 한국어면 원어는 괄호 안에서만 쓴다(빌드가 막는다). 원어가 더 긴 용어의 일부(`neural network` 안의 `network`)이고 그 용어가 용어표에 따로 있으면 그 자리는 지나간다. 라틴 문자로 쓰는 이름은 `ko_reading`(예: `{term: Spirit, use: Spirit, ko_reading: 스피릿}`)으로 읽는 법을 주면 빌드가 뒤의 조사(과/와, 은/는)를 맞춰 본다. 한국어로 굳은 말(로버, 착륙선)을 피하고 라틴 문자를 `use`로 고르면 경고한다. 금지어 목록이 막으면 `doc/cues.yaml`의 `allow`로 풀고, 그래도 원어를 쓰려면 `why:`를 단다.
 
   ```
   - {term: inference, use: 추론, avoid: ["인퍼런스"]}
@@ -203,6 +218,8 @@ lecture/FORMAT.md 8절과 같다(`name`, `image`, `box`, `mask`, `anno`, `alt`, 
   why: 대화가 말하는 장치를 실물로 보인다     # 글로 대신할 수 없는 무엇을 보이나(한 문장)
   credit: <저자>, <학술지> 2023 (Wikimedia Commons)          # 캡션에 붙는 출처(라이선스는 빌드가 붙인다)
   no_pointers: ''                # 포인터 해설 없이 쓰는 그림이면 본문이 그 그림을 어디에 쓰는지
+  paper_result: ''               # 논문 그림이면 그 논문의 핵심 결과 한 줄(그 그림을 쓴 절은 이 결과로 설명한다)
+  raster_px: 511                 # fetch가 채운다: PDF 쪽에 든 원래 그림의 폭(300 dpi 렌더가 키운 것)
   sha256: …                      # images가 채운다
   size: 2048x1536                # images가 채운다
 ```
@@ -217,7 +234,7 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 
 학술지 출판사는 자동 내려받기를 막는 일이 많다(HTTP 403). 그러면 fetch가 멈추고 다른 길을 알려 준다. 먼저 같은 그림이 있는 공개본(arXiv, 저자나 기관의 페이지, PubMed Central)을 찾는다. 없으면 브라우저로 받아 저장소 밖(run의 `source/reference/`)에 두고 `fetch <run> <받은 파일> --url <받은 주소> [--page N]`으로 들인다. 매니페스트의 `url`에는 받은 주소가 적힌다.
 
-**`images/considered.yaml`:** 본문이 이미 인용하는 자료(논문, 공식 블로그)에서 보고 쓰지 않은 이미지를 `page`, `what`, `why`(쓰지 않은 까닭)로 적는다. 장식 사진을 고르지 않았다는 기록이다. 매니페스트가 있는데 이 파일이 없으면 경고하고, 칸이 빠진 항목은 막는다.
+**`images/considered.yaml`:** 본문이 이미 인용하는 자료(논문, 공식 블로그)에서 보고 쓰지 않은 이미지를 `page`, `what`, `why`(쓰지 않은 까닭)로 적는다. 막이나 절을 위해 본 후보는 `act:`나 `section:`을 단다. 말한 사람의 저작 검색은 `- searched: ["Scholar: <검색어> -> <찾은 논문>", …]` 항목 하나로 적는다(없으면 경고). 장식 사진을 고르지 않았다는 기록이다. 매니페스트가 있는데 이 파일이 없으면 경고하고, 칸이 빠진 항목은 막는다.
 
 **재배포:** 핸드아웃은 공개하지 않는다. `redistribute`가 `yes`가 아닌 그림도 쓰고, 캡션 출처 뒤에 라이선스와 "재배포 불가"나 "재배포 미확인"이 보인다. 빌드는 막거나 경고하지 않는다.
 
@@ -245,7 +262,14 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
     - 그 밖: `asr.yaml`이 공식 쪽을 고른 결정(`use: official`)인데 그 절 본문에 버린 말이 남음, 공식 녹취록에 없는 인용 원문 낱말, 풀이보다 먼저 쓴 용어표 용어(풀이가 필요 없는 용어는 `define: false`), 저자 넷 이상을 다 적은 논문.
   - 경고: 말한 사람 표시가 많은 절(본문 줄의 30% 넘게, 세 줄 이상)과 한 포스트에서 두 번, 같은 말 다섯 번, 막 리드가 가리키지 않는 절, 프롤로그와 본문·리드와 인용·다른 막 사이의 되풀이, "~라고 본다/말한다" 줄 과다, 원문의 "or"를 둘 다 참으로 옮긴 인용, 세게 옮긴 말(`cues.yaml`의 `strength`), 그 절 차례에 없는 숫자, 포인터 해설 없는 그림(`no_pointers` 없이), `matches_claim`에 절 번호 없음, 좁은 도표, 말의 30% 넘게 한 출연자의 인용 없음, 페이지가 홀로 한 줄에 떼어 놓을 조각(약어 마침표, 계승 기호)
   - 렌더: 아래 30% 넘게 빈 쪽(`blank_page`, 마지막 쪽 빼고)을 경고하고, 40%가 넘으면(`blank_page_fail`) 렌더 검사가 실패한다. 다음 쪽이 막 머리로 시작하면(막은 새 쪽에서 시작할 수 있다) 경고에 그친다. 그림이나 막 머리가 다음 쪽으로 밀린 자리다. 그림을 다음 포스트 뒤로 옮기거나, 폭을 줄이거나, 앞 글을 줄인다.
-  - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: 말하거나 생각하는 동사로 끝나는 줄이 본문의 6%를 넘음(`claim_verb_share`), 한 사람의 이름이 본문 줄의 12%를 넘음(`name_share`), "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장이 없음.
+  - 메커니즘과 바닥: `mechanisms.md`(위 4절), `notes.md`·`outline.md`가 없음(막음), `outline.md`에 절 번호와 §N이 없는 절, 막마다 그림 계획이 없음.
+  - 글을 비트는 게이트의 짝(새로): 한 포스트에서 셋 넘는 줄이 "~라고 본다/말한다"로 끝남(`claim_verb_post`, 문서 전체 비율 대신), 이름을 한 포스트에 세 번 넘게 씀, "~라는 것이 X의 판단이다" 틀이 셋 넘음(`cleft_max`), 앞 문단을 되풀이하는 표(`table_repeat`), 인용과 겹치는 "그래서" 줄, 앞 포스트를 되풀이하는 인용(`quote_repeat`), 이웃 절의 같은 리드 물음, 표지·리드에 든 작성 지침 낱말(`page.guideline`), 한국어로 굳은 말을 피하고 라틴 문자를 고른 용어표 항목, 본문 라틴 문자 몫(`latin_share`).
+  - 바깥 사실: 녹음이 1년(`since_days`) 넘게 지났는데 `notes.md`에 `since:`가 없음, 계획·예측 줄(`page.plan`)이 있는 절에 그 뒤 사정 note가 없음, 논쟁(`page.controversy`, `speech.*.controversy`)이 있는 절에 출처 둘 있는 note가 없음, 일반 지식으로 댄 장치 고유의 메커니즘, `calc.py`의 예시용 숫자, 근거 없는 `speakers.yaml` 경력(`about`), 한글 이름 표기의 근거(`ko_basis`), 쓰인 그림의 `paper_result`를 쓰지 않은 절.
+  - 그림(새로): 가색 영상(`page.false_colour`)인데 색의 뜻을 말하지 않는 캡션(막음), 도표 가장자리에 걸린 글자나 표시, PDF 쪽에 든 원래 그림이 1000 px보다 작음(`raster_px`), 녹취 2분(`figure_minutes`) 넘는 절에 그림도 `section:` 후보도 없음, 한 절에 그림 셋 이상이고 같은 막 다른 절에 없음, `searched:` 없음.
+  - 인용(새로): 원문 중간을 건너뛰면 '…'(경고), 건너뛴 말에 유보나 조건이 있으면 막음. 라틴 이름과 숫자 뒤 조사(`glossary.yaml`의 `ko_reading`, 약어는 글자 이름, 숫자는 끝자리로 읽는다).
+  - 숫자(새로): 말로 읽은 숫자("a couple", "a dozen", "half"), 이름과 지수 속 숫자(A-380, H2O, 3D, cm³)는 세지 않음, `calc.py`가 산술로 낸 숫자는 확인하지 않음, 둘째 인식기는 그 숫자를 말한 때의 ±6초만 봄, `unverified:`는 경고.
+  - 프롤로그의 비교 카드는 media에서 고를 수 있다(lecture에서는 막는다).
+  - 더한 막는 검사: 인용 `why:`의 종류, 그림 없는 막의 `nofig`, 한 인식기만 들은 숫자(`numbers.md`). 더한 경고: 한 사람의 이름이 본문 줄의 12%를 넘음(`name_share`), "왜"를 묻는 리드인데 그 절에 출처 있는 인과 문장도, 메커니즘을 푸는 줄도, 까닭을 말하는 인용도 없음.
 
 ## 9. 말의 신호: `media/cues.yaml`과 `doc/cues.yaml`
 
@@ -255,8 +279,9 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 - `page`: 한국어 페이지의 신호. `narration`, `answer`, `narration_noun`(중계), `host_lead`, `attitude`(태도), `claim_verb`, `attrib_verb`(말한 사람 표시), `stance`(견해의 어투), `speaker_ref`("두 사람은"), `condition`, `meta_hedge`(유보에 대한 문장), `pointer`(자리를 가리키는 줄), `relayed`(옮긴 말임을 밝힘), `either`, `soft`(누그러뜨리는 말).
 - `strength`: 원문의 말과 그 세기를 바꾼 한국어 쌍. `{said, strong, advice}`는 한국어에 센 꼴이 있으면, `{said, missing, advice}`는 한국어에 그 꼴(예: "수 있")이 없으면 경고한다. 인용은 `en:` 줄과, 본문은 `claims.md`의 짝 원문과 맞춘다. 기본 쌍은 회차와 상관없는 것만 둔다: 누그러뜨린 강도("pretty", "a bit" → "정말", "매우"), "much of" → "대부분", "one of the main" → "가장", "can reduce" → 단정.
 - `allow`: 번역투·꾸밈 목록(lecture의 금지어)이 비유로 막는 말이 그 주제에서는 글자 그대로의 용어일 때(우주 탐사의 "착륙") run이 `{word, why}`로 더한다. `doc/glossary.yaml`이 한국어 `use`로 정한 꼴도 허용된다. 이 검사는 표지, 출연자 소개, 캡션을 포함한 페이지 전체를 본다.
-- `speech.*.cause`: 까닭을 말하는 표지. `causes.md`의 `§N` 검사가 쓴다.
-- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_share`, `name_share`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
+- `speech.*.cause`: 까닭을 말하는 표지. `causes.md`의 `§N` 검사가 쓴다. 인용 원문에 이 표지가 있으면 "왜" 리드도 풀린다(인과 문장을 덧붙이지 않아도 된다).
+- `speech.*.controversy`, `page.controversy`: 논쟁을 말하는 표지. `page.plan`: 계획·예측(오래된 녹음의 `since` 검사). `page.false_colour`: 매니페스트의 가색 표시. `page.cleft`: 귀속 틀. `page.guideline`: 작성 지침 낱말. `page.mechanism`: 메커니즘을 푸는 줄("~면 ~진다", "므로")로, "왜" 리드를 푼다.
+- `limits`: 문턱값(`attribution_share`, `attribution_min`, `lead_repeat`, `statement_repeat`, `claim_verb_post`, `name_per_post`, `cleft_max`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `name_share`, `quote_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
 
 run의 `doc/cues.yaml`은 같은 꼴로 쓰고, 목록은 기본 목록에 더해지고 `limits`는 바꿔 끼운다. 그 녹음에서만 쓰는 말버릇이나 번역 쌍은 run에 둔다. 여러 run에서 같은 신호가 필요하면 `media/cues.yaml`로 올리고 주석에 목적을 쓴다.
 
