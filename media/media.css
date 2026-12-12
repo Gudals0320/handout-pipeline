@@ -1,5 +1,6 @@
 /* media.css: blocks the media pipeline adds to the lecture stylesheet (appended after handout.css).
-   Quotes, the cast line on the cover, and image credits. Same ink greys and one accent blue. */
+   Quotes, the cast line on the cover, and image credits. No colours of its own: it uses the lecture palette
+   variables (grey since lecture 0.2.2), so a media handout matches a lecture handout without overrides. */
 
 /* ---------- quote: the translated line, the speaker and time, the original words ---------- */
 figure.pull {

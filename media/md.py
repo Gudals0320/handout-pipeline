@@ -4844,6 +4844,7 @@ def review_gates(run: Path, doc: dict) -> list[str]:
                      "writer does not review their own page")
     raw = _review_blocks(rtext)
     norm = lambda x: re.sub(r"\s+", " ", re.sub(r"[“”\"'‘’]", "", x)).strip()
+    beyond: dict = {}
     for s in secs:
         page = norm(_section_page_text(s))
         want = {_norm_q(q["q"]) for q in asked.get(s["num"], [])}
@@ -4857,6 +4858,13 @@ def review_gates(run: Path, doc: dict) -> list[str]:
                 probs.append(f"work/review-raw.md {s['num']}: '{q['q'][:30]}' needs verdict: {' | '.join(REVIEW_VERDICTS)}")
                 continue
             v, quote = review_final(q)
+            if v == "beyond" and q.get("recheck"):
+                # the reviewer agrees the talk does not answer it and the page does not pretend to (REVIEW.md 1)
+                beyond[s["num"]] = beyond.get(s["num"], 0) + 1
+                if beyond[s["num"]] > limit("review_beyond", 1):
+                    probs.append(f"work/review-raw.md {s['num']}: {beyond[s['num']]} questions marked beyond the talk; at most "
+                                 f"{int(limit('review_beyond', 1))} per section, the rest are answered on the page")
+                continue
             if v != "mechanism":
                 probs.append(f"work/review-raw.md {s['num']}: '{q['q'][:30]}' is {v} on the page; the writer answers it in the "
                              "manuscript and the reviewer marks recheck: mechanism \"<the new words>\"")
@@ -4922,6 +4930,7 @@ def cmd_review(a) -> None:
     if getattr(a, "ask", False):
         man = hd.manifest(run)
         sp, _ = load_speakers(run, man)
+        sp["_turn_labels"] = {t["n"]: t["label"] for t in man["sections"]}
         asr, _ = load_asr(run)
         by = {t["n"]: t for t in man["sections"]}
         olines = (w / "outline.md").read_text(encoding="utf-8").splitlines() if (w / "outline.md").exists() else []
@@ -4930,7 +4939,8 @@ def cmd_review(a) -> None:
                "학생이 물을 '왜 / 어떻게' 물음을 2–3개 work/review-questions.md에 적는다(꼴은 REVIEW.md).", ""]
         for a_, s in secs:
             blk = _outline_block(olines, s["num"])
-            qline = next((x.strip() for x in blk.splitlines() if "?" in x), "")
+            # the question the section answers: the outline's, else the section's lead question
+            qline = next((x.strip() for x in blk.splitlines() if "?" in x), "") or str((s.get("lead") or {}).get("q") or "")
             out += [f"## {s['num']} {s['title']}", f"outline 물음: {qline}", ""] + _section_turn_text(s, by, asr, sp) + [""]
         (w / "review-ask.md").write_text("\n".join(out), encoding="utf-8")
         print(f"work/review-ask.md: {len(secs)} sections; the reviewer writes work/review-questions.md before seeing the page")
@@ -4943,7 +4953,13 @@ def cmd_review(a) -> None:
         out = ["# 검토자에게: 페이지", "", f"questions-sha256: {_sha(qtext)}", "",
                "물음을 적은 뒤에 읽는다. out/handout.html을 열어 읽고(그림과 함께), 물음마다 답이 되는 페이지의 말을 따옴표로",
                "옮기고 mechanism / restatement / missing / wrong 가운데 하나로 적는다. 아래는 절마다 페이지의 글이다(대조용).", ""]
+        last = None
         for a_, s in secs:
+            if a_["num"] != last:
+                last = a_["num"]
+                qs_ = [f"인용 {str(it.get('arg') or '').split()[0]}: {' '.join(parse_quote(it)['ko'])[:160]}"
+                       for s2 in a_["sections"] for it in s2["items"] if it["type"] == "quote" and it.get("arg")]
+                out += [f"## 막 {a_['num']} {a_.get('title', '')}", "(이 막의 인용. 막 블록에 인용마다 한 줄을 쓴다)"] + qs_ + [""]
             out += [f"## {s['num']} {s['title']}", _section_page_text(s), ""]
         (w / "review-page.md").write_text("\n".join(out), encoding="utf-8")
         print("work/review-page.md: the reviewer now reads the page and writes work/review-raw.md (REVIEW.md)")
