@@ -5115,7 +5115,7 @@ def cmd_factcheck(a) -> None:
             out += ["", f"## {place}"]
             cur = place
         e = have.get(_fc_norm(sx)) or {}
-        n_new += not e
+        n_new += not (e.get("verdict") or "").strip()
         out += [f'- "{sx}"', f"  kind: {e.get('kind') or kind}", f"  verdict: {e.get('verdict', '')}", f"  source: {e.get('source', '')}"]
         for k in ("note", "exceptions"):
             if e.get(k) or (k == "exceptions" and (e.get("kind") or kind) == "rule"):
