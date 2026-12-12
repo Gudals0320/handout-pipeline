@@ -2507,7 +2507,7 @@ def cmd_publish(a) -> None:
     (dest / "index.html").write_text(
         '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>핸드아웃</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:48px auto;padding:0 20px;line-height:1.8}'
-        'a{color:#444444}</style></head><body><h1>핸드아웃</h1><ul>' + "".join(rows) + "</ul></body></html>\n", encoding="utf-8")
+        'a{color:#1F5FD6}</style></head><body><h1>핸드아웃</h1><ul>' + "".join(rows) + "</ul></body></html>\n", encoding="utf-8")
     print(f"published {a.slug}.html, {a.slug}.pdf -> {dest} ({len(rows)} handouts in index.html)")
 
 
