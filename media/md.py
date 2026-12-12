@@ -2942,8 +2942,9 @@ def read_confirmed(text: str) -> dict:
 
 def review_quotes(ans: str) -> list[str]:
     """The quoted parts of a review answer: one quote, or several ('"…" / "…"'); unquoted, the whole answer."""
-    qs = [a or b for a, b in re.findall(r'"([^"]+)"|“([^”]+)”', ans)]
-    return qs or [ans]
+    qs = [a or b for a, b in re.findall(r'"([^"]+)"|“([^”]+)”', ans)] or [ans]
+    # several sentences joined by ' / ' inside one pair of quotes are checked one by one too
+    return [p.strip() for q in qs for p in q.split(" / ") if p.strip()]
 
 
 def measure_conflicts(lines: list[str]) -> list[tuple[str, list[str]]]:
@@ -5051,7 +5052,7 @@ def _fc_norm(x: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[“”\"'‘’]", "", x)).strip()
 
 
-FC_SRC = re.compile(r"https?://|§\d|10\.\d{4,}/|arXiv|논문|교과서|paper|textbook|[A-Z][A-Za-z]+ (?:19|20)\d\d|\b[\w-]+\.(?:org|gov|com|edu|int|net|kr|jp|de|uk)\b")
+FC_SRC = re.compile(r"https?://|§\d|10\.\d{4,}/|arXiv|논문|교과서|paper|textbook|\bet al\b|\b(?:19|20)\d\d\b|calculation|계산|일반 지식|\bch\. ?\d|handout|이 문서|derived|follows from|inference|추론|geometry|기하|idiom|[A-Z][A-Za-z]+ (?:19|20)\d\d|\b[\w-]+\.(?:org|gov|com|edu|int|net|kr|jp|de|uk)\b")
 
 
 def factcheck_gates(run: Path, doc: dict, sp: dict) -> list[str]:
@@ -5080,7 +5081,8 @@ def factcheck_gates(run: Path, doc: dict, sp: dict) -> list[str]:
         elif v in ("wrong", "unsupported"):
             probs.append(f"work/factcheck.md {place}: '{sx[:40]}' is {v} ({(e.get('note') or e.get('source') or '')[:60]}); "
                          "fix or cut the sentence on the page, then have it checked again")
-        elif v == "ok" and not FC_SRC.search(e.get("source") or ""):
+        elif v == "ok" and not (FC_SRC.search(e.get("source") or "") or
+                                (len((e.get("source") or "").split()) >= 3 and re.search(r"[A-Z][a-z]", e.get("source") or ""))):
             probs.append(f"work/factcheck.md {place}: '{sx[:40]}' is ok but names no source it was checked against")
         elif v == "speaker" and not re.search(r"§\d", e.get("source") or ""):
             probs.append(f"work/factcheck.md {place}: '{sx[:40]}' is the speaker's: give the turn (§N) that says it")

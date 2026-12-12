@@ -31,6 +31,7 @@ class ReviewAnswers(unittest.TestCase):
         self.assertEqual(md.review_quotes('"first part" / "second part"'), ["first part", "second part"])
         self.assertEqual(md.review_quotes("“one”"), ["one"])
         self.assertEqual(md.review_quotes("no quotes at all"), ["no quotes at all"])
+        self.assertEqual(md.review_quotes('"first. / second."'), ["first.", "second."])
 
 
 class MeasureConflicts(unittest.TestCase):
