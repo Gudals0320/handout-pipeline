@@ -59,6 +59,7 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "논쟁|논란|반론|비판|이견"
     hearsay:
       - "다고(?:들)? (?:하고요|하더라|하던데|합니다|하죠|해요|하는데)|라고들 (?:하|얘기)|(?:다|라)고 하더라|사람들이 (?:\\S+ )?(?:얘기|말)하|제 기억(?:으로|에)|기억하기로"
+      - "(?:이야기|얘기)(?:도|들도) (?:있|나오|하)|(?:라고|다고) 하는 것 같|하시(?:는|던) (?:것 )?같|(?:얘기|말씀)(?:을|를)? 하시|(?:하|그러|있|없)더라고요|(?:하|그러)던데요"   # others say so ('~이야기도 있다', '~하시는 것 같습니다')
     assent:
       - "^(?:네|예|맞아요|맞습니다|맞죠|그렇죠|그렇습니다|그런 것 같|정확합니다|정확해요|그럼요)"
     record:
@@ -68,6 +69,9 @@ speech:            # cues in what was said, by the language of the turn (a turn 
       - "(?:라고|다고) (?:봅니다|봐요|본다)"
       - "믿(?:어|습니다|고)"
       - "(?:보|봐)(?:거든|는데|요)"
+      - "아닌가(?:요|싶|하는)?|(?:지|ㄹ까|을까) 않(?:을까|나)|않을까|(?<=[가-힣]) 것 같(?:아요|습니다|고요|은데|다)"   # a view: '~아닌가', '~지 않을까', '~는 것 같습니다'
+    example:        # an example or a supposition ('예를 들면 옆 동네 공사도 잡힌다'): the page keeps it one
+      - "예를 들(?:면|어|자면)|가령|이를테면|예컨대|그러니까 만약"
     predict:
       - "(?:ㄹ|을|될|할) (?:거|것)(?:예요|입니다|이다|야)"
       - "겠(?:어|습니다|지|죠)"
@@ -115,6 +119,8 @@ page:              # cues in the Korean handout
     - "전한다|전하는|옮긴다|옮긴|했다고"
   either:
     - "거나|든지|또는|혹은|이나\\s"
+  example:         # the page keeps an example or a supposition one
+    - "예를 들|가령|이를테면|예컨대|이라면|라면|다면|면 |경우|수 있"
   stance:          # a line that keeps a view as a view: whose, or the mood of a forecast or possibility (claim-as-fact check)
     - "본다|봤다|보았다|보고 있|생각|전망|예상|예측|내다|기대|바란|믿|것이다|[ㄹ을] 것|겠|수 있|지 모른|듯하|듯이|로 보|처럼 보|라고|다고|에 따르면|에게는|의 판단|의 예상|의 기억|의 말로|목표|계획|하려|싶|희망|구상|가능성|일지|할지|여긴다|짐작|어림"
   speaker_ref:     # the line is about the speakers themselves ('두 사람은 …'): their view stays theirs
@@ -172,7 +178,13 @@ strength:          # a weak word in the original and a strong Korean rendering o
                    # render (work/claims.md). A run adds pairs it met, e.g.
                    #   - {said: "\\bupset\\b", strong: "격분|분노", advice: "'upset' is milder; write 언짢아했다"}
 
+weak_sources: []   # notes citing these (regular expressions: aggregators, AI-written news) warn; a run adds the ones it met
+
 limits:            # warning thresholds; each says what it guards
+  ko_marked_pair_score: 0.6  # a Korean source sentence with a view, hearsay, example or condition marker pairs with a line on two shared words
+  cut_share: 0.2             # a cut longer than this share of the minutes used is told to the reader in a prologue note
+  conclusion_repeat: 3       # one conclusion stated in more places than this (headline, summaries, leads, body, notes) warns
+  badge_ink: 0.06            # share of ink under a figure's number badge: above it the badge hides letters or lines
   claim_verb_post: 0.6       # share of one post's lines ending in a saying verb (per post: a document ratio pushed names off claims)
   table_repeat: 0.6          # share of a table's words already in the paragraph before it: filler
   quote_repeat: 0.6          # share of a quote's words already in the post before it

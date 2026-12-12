@@ -1,4 +1,4 @@
-# 원고 형식 (media)
+# 원고 형식 (media) 출처의 표에서 최상급을 읽으면 `notes.md`에 그 표의 모든 행을 `<출처> table: "행 값" | "행 값"`으로 남긴다.
 
 run 폴더 하나가 녹음 하나다. 원고는 lecture와 같은 `doc/handout.md`(머리 정보, 표지 문단, 막, 절, 포스트, 표, 카드)에 인용 블록이 더해진 꼴이다. lecture/FORMAT.md의 1–7절, 9–10절은 아래에서 달리 말하지 않으면 그대로다. 이 문서는 다른 점과 더해진 파일만 쓴다.
 
@@ -15,7 +15,8 @@ runs/<이름>/
   work/          notes.md, outline.md, turns.md(turns가 만든다), 확인용 그림
                  build가 만들고 작성자가 칸을 채우는 것: causes.md, hedges.md, asr-review.md, official-only.md
                  작성자가 쓰는 계획: notes.md(since: 포함), outline.md(절마다 물음과 chain:), mechanisms.md
-                 독자 검토: review.md(review가 칸을 만들고 검토자가 채운다, REVIEW.md)
+                 두 검토(REVIEW.md, 검토자가 쓴다): review-questions.md, review-raw.md, factcheck.md(factcheck가 문장을 적는다)
+                 review가 만드는 것: review-ask.md(물음 먼저), review-page.md(그다음 페이지), review.md(쓴 사람의 응답)
                  build가 만드는 보고: official-diff.md / voice가 만드는 보고: voice.md, cuts-voice.tsv
   out/           handout.html, handout.pdf, pages/pNN.png, check.json
 ```
@@ -184,9 +185,9 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 - **본문 속 따옴표:** 포스트 안의 따옴표 인용은 25자까지다. 더 긴 말은 인용 블록으로 쓴다(빌드가 막는다).
 - **그림 캡션:** `::: figure <name>`의 첫 줄은 그 이미지가 보여 주는 것만 쓴다. 출처, 라이선스, 쪽 번호는 쓰지 않는다. 빌드가 `· 출처: <credit> (<license>)`를 붙인다. 포인터 해설 줄은 lecture와 같다. 캡션이 매니페스트의 `shows`나 `what`에 없는 이름이나 숫자를 말하면 경고한다.
 - **인과 문장과 `work/causes.md`:** 빌드가 본문의 인과 문장("때문", "그래서", "므로" 등)과 비유를 `work/causes.md`에 `- [자리] 문장` 줄로 모으고, 줄마다 `source:` 칸을 둔다. 작성자가 `source: §12`, URL, `paper`/`논문`/`arXiv`/`blog`로 시작하는 출처, 또는 `일반 지식: <교과서에 나오는 까닭>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 채운 칸은 다음 빌드에도 남는다. `§N`을 댄 줄은 그 차례가 실제로 까닭을 말하는지 본다. 차례에 까닭의 말("because", "so", "that's why", "때문", "그래서")이 없거나, 문장의 원어·숫자·용어와 겹치는 말이 없으면 경고한다. 차례를 대는 것만으로 지어낸 인과가 지나가지 않게 한다.
-- **유보 칸을 한꺼번에 닫기:** 한 표지가 그 사람의 말버릇이면 `work/hedges.md` 맨 위에 `all (<표지>): <까닭>` 한 줄을 쓴다. 그 표지의 빈 칸이 모두 그 까닭으로 닫힌다. 한국어 말의 문장 끝 "~것 같습니다"는 대개 말버릇이라 유보로도 견해로도 세지 않는다. 유보는 "아마", 숫자에 붙은 "쯤/정도", "~수도 있다", 전하는 말("~다고 하고요", "~라고들 하는")과 기억("제 기억으로")을 센다.
+- **유보 칸을 한꺼번에 닫기:** 한 표지가 그 사람의 말버릇이면 `work/hedges.md` 맨 위에 `all (<표지>): <까닭>` 한 줄을 쓴다. 그 표지의 빈 칸이 모두 그 까닭으로 닫힌다. 한국어 말의 문장 끝 "~것 같습니다"는 유보 칸(`hedges.md`)에는 세지 않지만, 견해 표지로는 센다(`claims.md`: 그 문장을 옮긴 줄이 사람도 어투도 없으면 적는다). 유보는 "아마", 숫자에 붙은 "쯤/정도", "~수도 있다", 전하는 말("~다고 하고요", "~라고들 하는")과 기억("제 기억으로")을 센다.
 - **인용 수:** 절마다 평균 0.7개(`quote_per_section`)가 상한이다. 채울 목표가 아니다. 아래로 채울 몫(인용 비율, 이름 비율)은 없다.
-- **메커니즘 계획: `work/mechanisms.md`.** 작성자가 뼈대를 짤 때 쓴다(WRITE.md 3절). 본문이 옮기는 주장마다 한 항목이다. 교과서 개념 수준으로 쓴다(절차, 시약, 합성 경로는 쓰지 않는다). 모든 항목이 `none`이면 빌드가 막고, 절반 넘게가 `none`이면 경고한다.
+- **메커니즘 계획: `work/mechanisms.md`.** 작성자가 뼈대를 짤 때 쓴다(WRITE.md 3절). 본문이 옮기는 주장마다 한 항목이다. 교과서 개념 수준으로 쓴다(절차, 시약, 합성 경로는 쓰지 않는다). 모든 항목이 `none`이면 빌드가 막고, 절반 넘게가 `none`이면 경고한다. 계획을 쓸 수 없으면(도구 거절) `outline.md`의 그 절에 `floor: 개념, 개념`을 쓴다. 빌드는 그 목록을 계획으로 치고 항목마다 페이지에 풀이가 있는지 본다.
 
   ```
   - [2.1] claim: 새 음극 소재가 충전 시간을 줄였다
@@ -205,7 +206,7 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
   - {term: GPU, use: GPU, avoid: [], define: false}
   ```
 
-  용어표의 용어는 처음 풀이하는 줄("X는 ~이다", "X(원어)") 앞에서 쓰면 경고한다. 독자가 아는 말이라 풀이가 필요 없으면 `define: false`를 단다.
+  용어표의 용어는 처음 풀이하는 줄("X는 ~이다", "X(원어)") 앞에서 쓰면 경고한다. 독자가 아는 말이라 풀이가 필요 없으면 `define: false`를 단다. `define: true`인 용어는 `define_ref:`에 기준 정의(교과서, 기관의 정의)를 따옴표로 그 출처와 함께 적는다. 빌드가 페이지의 정의 줄과 대조한다.
 - **유보와 `work/hedges.md`:** 빌드가 본문이 쓰는 차례에서 출연자가 단 유보(`cues.yaml`의 `hedge`: "I guess", "probably", "아마", "~것 같")를 모아 줄마다 `use:` 칸을 둔다. 작성자가 `kept 3.2: ~로 추산한다`(살린 자리), `not used: <그 말을 본문에 쓰지 않음>`, `filler: <말버릇>`으로 채운다. 빈 칸이 있으면 빌드가 막는다. 원문이 "or"로 둘 중 하나를 말했는데 한국어가 둘 다 참인 것처럼 이으면 경고한다.
 
 ## 5. 수치: `doc/calc.py`
@@ -218,7 +219,7 @@ lecture/FORMAT.md 1–7, 9, 10절과 같다. 다른 점은 다음이다.
 
 ## 6. 그림 좌표: `doc/figures.yaml`
 
-lecture/FORMAT.md 8절과 같다(`name`, `image`, `box`, `mask`, `anno`, `alt`, `width`). 수치 도표는 `kind: chart`를 단다. 그러면 포인터 해설마다 도표에서 읽은 숫자가 있어야 하고(없으면 경고), `width`가 60% 아래면 축 글자가 작아진다고 경고한다(`cues.yaml`의 `chart_width`). `image`는 `images/manifest.yaml`에 있는 파일 이름이다. 좌표는 `work/grid/`의 5% 격자 그림에서 읽는다. crop은 자른 그림의 폭을 1600 px로 줄여 `doc/fig/`에 둔다. 상자가 없는 사진은 `anno: []`로 쓴다.
+lecture/FORMAT.md 8절과 같다(`name`, `image`, `box`, `mask`, `anno`, `alt`, `width`). 수치 도표는 `kind: chart`를 단다. 그러면 포인터 해설마다 도표에서 읽은 숫자가 있어야 하고(없으면 경고), `width`가 60% 아래면 축 글자가 작아진다고 경고한다(`cues.yaml`의 `chart_width`). `image`는 `images/manifest.yaml`에 있는 파일 이름이다. 좌표는 `work/grid/`의 5% 격자 그림에서 읽는다. crop은 자른 그림의 폭을 1600 px로 줄여 `doc/fig/`에 둔다. 상자가 없는 사진은 `anno: []`로 쓴다. 논문의 그림은 `shows_step:`에 절의 사슬 가운데 어느 단계를 보이는지 쓴다. `anno` 항목의 `contains:`는 상자 안에 있어야 할 이름이다(PDF 그림이면 글자 상자로 확인한다). 매니페스트의 `axis_lang:`은 그림 라벨의 언어(ko, en, none)다.
 
 media에서 더하는 칸:
 
@@ -302,7 +303,11 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
   - 프롤로그의 비교 카드는 media에서 고를 수 있다(lecture에서는 막는다).
   - note의 사실(새로): note의 숫자·연도가 그 출처(URL, 사이트, "저자 외")에 대해 `notes.md`에 따옴표로 남긴 원문 조각에 없음, 출처 없이 숫자를 댄 note, 원문 조각을 남기지 않은 출처. note가 바로잡는 줄(`page.correction`)을 본문이 말한 사람 없이 사실로 씀(기록 충돌). 말한 사람이 전한 기록(결정, 서명, 발견, 날짜: `speech.*.record`)을 본문이 확인 없이 씀(`claims.md`, `check: verified <URL>`로 닫는다). `work/refs.md`에 없는 DOI, mismatch인 DOI.
   - note와 출처(새로): note가 사이트 이름만 대도(`(example.org)`) `notes.md`의 그 사이트 URL 줄과 맞춘다. 낱말로 댄 사이트("위키백과"), 기관의 발표("○○연구원 보도자료"), 학술지·매체 이름("Geology")도 출처로 치고, 그 이름이 든 `notes.md` 줄의 조각과 맞춘다. note의 숫자가 그 절 차례에서 말한 숫자이거나, 풀어 쓴 단위("1,000년에"가 원문의 /ky, "6,000만"이 원문의 60 million)이면 조각에 없어도 된다. 말한 사람의 말실수를 바로잡는 note(`page.correction`, "대담에서는 N이라 했지만")는 그 절 차례에서 말한 숫자도 쓸 수 있다. 원문 조각의 따옴표는 낱말 속 아포스트로피(Newton's)와 구별한다. `notes.md`의 그 출처 줄에 적힌 서지 연도(`(저자 외, 학술지 권, 1965)`)도 근거로 친다. 숫자는 맞아도 note가 조각보다 센 말("첫", "시작", "모든", "유일", "가장", "입증")을 쓰면 경고한다(`note_strength`).
-  - `[review]`(alpha.6, `check`에서 막음, 빌드는 경고 한 줄로 모음): `work/outline.md`에 절마다 물음과 메커니즘 사슬(`chain: A → B → C`, 화살표 둘 이상), `work/review.md`(`md.sh review`가 칸을 만든다)에 절마다 `review_questions`(2)개 이상의 `?`로 끝나는 물음, 물음마다 그 절 페이지에 그대로 있는 `answer:`(정의뿐이거나 `missing`이면 막음)와 `added:`. REVIEW.md 참고.
+  - `[review]`(alpha.7, `check`에서 막음, 빌드는 경고 한 줄로 모음): `work/outline.md`에 절마다 물음과 메커니즘 사슬(`chain: A → B → C`). 독자 검토: 페이지를 보기 전에 쓴 물음(`review-questions.md`, 절마다 `review_questions` 2개 이상, `review-page.md`가 그 지문을 적는다), 검토자의 판정(`review-raw.md`: `reviewer:`, 물음마다 mechanism / restatement / missing / wrong, 마지막 판정이 mechanism이고 따옴표의 말이 그 절 페이지에 있고 물음을 되풀이하지 않음, 막마다 A–G와 인용마다 한 줄), 쓴 사람의 `response:`(`review.md`), `## 제목` 블록의 `claim:`, `recount:`, `period:`. REVIEW.md 1절.
+  - `[factcheck]`(alpha.7, `check`에서 막음): 페이지의 문장마다(리드의 답, 본문, note, 프롤로그) `work/factcheck.md`의 판정. `checker:`, 판정 없음·wrong·unsupported·출처 없는 ok·§N 없는 speaker·`exceptions:` 없는 rule은 막는다. REVIEW.md 2절.
+  - `[claims]`(alpha.7, `check`에서 막음): `work/claims.md`의 빈 `check:`. 본문을 고치면 그 줄이 사라지고, 그대로 둘 줄은 까닭을 쓴다.
+  - 사실과 바닥(alpha.7): 말한 사람이 바로 고친 말("아니", "정정하면", "sorry", "I mean")을 본문이 고치기 전 꼴로 씀(막음). 표에서 읽은 최상급이 `notes.md`의 `table:` 행과 어긋남(막음), `table:` 없이 출처의 최상급을 씀(경고). note의 연도가 여러 날짜를 담은 원문 조각에서 옴(경고: 조각 하나에 사건 하나). 원인을 말한 차례가 있는 절의 `mechanisms.md` `none`(막음, outline의 `floor:` 목록이 있으면 그것을 계획으로 친다), `floor:` 항목이 페이지에 풀이되지 않음(막음), `where:`가 `mechanism:`의 낱말을 하나도 담지 않음(경고). `define: true` 용어의 `define_ref:` 없음(막음)과 페이지 정의가 그것과 멂(경고). 검색 행위만 출처로 댄 note("(… 검색)", 막음). 쓴 녹음의 `cut_share`(20%)를 넘는 `cut`인데 프롤로그 note가 뺀 범위(MM:SS)를 말하지 않음(막음).
+  - 짜임과 말(alpha.7, 경고): 한 결론이 `conclusion_repeat`(3)곳 넘게(헤드라인, 막 요약, 리드, 본문, note), 절이 견해의 꼬리("~라는 것이 그의 생각이다")로 끝남, 같은 사람을 두 꼴로 부름이나 "이 교수"처럼 지시어로 읽히는 꼴, 표지 문단이 출연자 이름과 소속을 되풀이, `weak_sources`에 든 출처의 note. 그림: 논문 그림의 `shows_step:` 없음, 라벨 언어(`axis_lang`)가 한·영이 아님, 번호 배지 자리에 글자나 선(`badge_ink`), `anno`의 `contains:`가 PDF 글자 상자 안에 없음, 본문이 "이 그래프"로 말한 사람의 것처럼 가리키는데 그림의 `matches_claim`이 대체 그림이라고 함. 700 px보다 작은 그림은 `no_larger:`가 있으면 막지 않고 작게 싣도록 경고한다.
   - 짜임(alpha.6, 경고): 한 막이 녹취 순서를 따라가며(짝지은 원문 문장 `order_min_pairs` 10개 이상 중 `order_share` 85% 넘게 차례순) 줄의 `order_attrib` 15% 넘게 말한 사람을 세우면 "대화를 다시 들려준다". `outline.md`의 그 막 사슬이 이미 녹취 순서대로이면(사슬 고리를 차례에 맞춰 본다) 사슬을 따른 것이므로, 말한 사람을 세운 줄이 `order_attrib_chain` 30%를 넘을 때만 경고한다(사슬 고리의 `order_chain_share` 75% 이상이 차례순이면 "녹취 순서대로"로 본다). 막 리드의 단정 셋 이상, 막의 물음과 낱말을 나누지 않는 절, 그림 없는 절이 막 녹음의 `bare_section_share` 50% 넘게 차지함, 같은 note 문장 셋 이상(상투구), 원인을 말한 차례가 있는 절의 `mechanisms.md` `none`. 절 리드 줄도 `claims.md` 짝에 넣는다(리드의 단정문). 막·절 수의 상한은 쓴 녹취(`cut`, `omit` 뺀 차례)의 길이로 잰다.
   - 바깥 사실(alpha.6, 경고): 한국어 문장 속 million/billion, 본문의 연구자 이름(X 교수/박사)이 녹취에 없음이나 두 인식기(자막)가 다르게 들음, 라이선스만으로 버린 그림 후보(`redistribute: no`도 안에서는 쓴다), 화자가 쓰는 한국어 낱말을 `avoid`가 막음(`why:` 없이), `define: false`인 약어(`why:` 없이), `notes.md`의 `since:` 항목에 출처나 찾아본 곳(`searched:`)이 없음. note의 출처는 줄마다 맞춘다(한 note에 줄마다 다른 출처). 사이트는 모든 도메인(`.kr` 등), 저자는 한글 "김OO 외", 학술지·기관은 "Nature 2021"꼴도 출처로 친다. 라틴 약어 마침표("Sci. Rep.")에서는 문장을 나누지 않는다.
   - 짝과 리드(alpha.6, 경고): 막 리드와 프롤로그도 `claims.md` 짝에 넣는다. "그는/그의/그에 따르면"은 바로 앞 이름과 짝짓고 원문 차례의 화자가 다르면 적는다. 원문이 읽거나 본 것을 전하는데(`speech.*.relay_source`: "홈페이지에서", "기사에서", "봤는데") 본문이 그 사람을 주어로 "비유한다/말한다"면 적는다. 조건에 가정 표지("만약에", "~다 치면")를 센다.
@@ -326,7 +331,8 @@ URL의 파일을 `images/`에 받고(PDF는 그 쪽을 300 dpi PNG로, webp와 g
 - `speech.*.hearsay`: 남의 말을 전하거나 기억에 기댄 말("~다고 하고요", "~라고들 하는", "사람들이 얘기하는", "제 기억으로"). 유보(`hedge`)로도 센다. 본문이 그것을 사실이나 말한 사람 자신의 어림으로 쓰면 `claims.md`가 잡는다. `speech.*.assent`: 진행자의 요약 뒤 짧은 수긍("네, 그런 것 같습니다"). 그 요약을 출연자의 주장으로 쓴 줄을 잡는다. `page.generalisation`: 헤드라인과 리드의 일반화("가장 많이", "대부분"). `page.diagram`: 설명하는 그림(도식, 구조, 도표)을 찾은 기록의 낱말.
 - `speech.*.record`: 말한 사람이 전한 기록(결정했다, 서명했다, 찾았다). `page.correction`: note가 바로잡는 표지. `page.meta_doc`: 문서 자신을 말하는 줄. `page.view_verb`: 견해의 동사(이름 비율에서 빼는 줄).
 - `speech.*.controversy`, `page.controversy`: 논쟁을 말하는 표지. `page.plan`: 계획·예측(오래된 녹음의 `since` 검사). `page.false_colour`: 매니페스트의 가색 표시. `page.cleft`: 귀속 틀. `page.guideline`: 작성 지침 낱말. `page.mechanism`: 메커니즘을 푸는 줄("~면 ~진다", "므로")로, "왜" 리드를 푼다.
-- `limits`: 문턱값(`lead_repeat`, `statement_repeat`, `claim_verb_post`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `follow_up_words`, `quote_per_section`, `ko_pair_score`, `assent_words`, `since_stale_days`, `comma_piece_em`, `comma_join_em`, `review_questions`, `answer_words`, `order_min_pairs`, `order_attrib_chain`, `order_chain_share`, `order_share`, `order_attrib`, `bare_section_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
+- `weak_sources`: note가 대면 경고할 2차 출처(모음 사이트, AI가 쓴 뉴스)의 정규식. 기본은 비어 있고, run이 만난 것을 더한다.
+- `limits`: 문턱값(`lead_repeat`, `statement_repeat`, `claim_verb_post`, `table_repeat`, `quote_repeat`, `latin_share`, `since_days`, `figure_minutes`, `follow_up_words`, `quote_per_section`, `ko_pair_score`, `assent_words`, `since_stale_days`, `comma_piece_em`, `comma_join_em`, `review_questions`, `answer_words`, `order_min_pairs`, `order_attrib_chain`, `ko_marked_pair_score`, `cut_share`, `conclusion_repeat`, `badge_ink`, `order_chain_share`, `order_share`, `order_attrib`, `bare_section_share`, `chart_width`, `blank_page`, `blank_page_fail`, `act_minutes`, `section_minutes`, `page_minutes`, `short_section_lines`, `nofig_share`, `join_gap_minutes`). 각 값의 목적이 주석에 있다.
 
 run의 `doc/cues.yaml`은 같은 꼴로 쓰고, 목록은 기본 목록에 더해지고 `limits`는 바꿔 끼운다. 그 녹음에서만 쓰는 말버릇이나 번역 쌍은 run에 둔다. 여러 run에서 같은 신호가 필요하면 `media/cues.yaml`로 올리고 주석에 목적을 쓴다.
 

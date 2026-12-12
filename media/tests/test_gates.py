@@ -122,5 +122,65 @@ labels: {S1: h, S2: a}
         self.assertTrue(any("turn 3" in e for e in errs))
 
 
+class KoreanMarkers(unittest.TestCase):
+    """Korean ends a clause on its marker: the words it governs come before it (the claims check found 0 lines on
+    three Korean runs while views became facts)."""
+
+    def scoped(self, key, sent, common):
+        m = md.speech_cue(key, sent, "ko").search(sent)
+        return bool(m and md._scoped(sent, m, set(common)))
+
+    def test_view_marker_governs_the_words_before_it(self):
+        self.assertTrue(self.scoped("claim", "그 사이 생존율이 크게 올라간 것 같습니다.", ["생존율"]))
+
+    def test_hearsay_markers(self):
+        for s in ["보통 27%에서 30% 정도라고 얘기하시는 것 같고요.", "그런 이야기도 있습니다.", "다들 그렇다고들 하더라고요."]:
+            self.assertTrue(md.speech_cue("hearsay", s, "ko").search(s), s)
+
+    def test_view_and_example_markers(self):
+        for key, s in [("claim", "의미가 있지 않나 생각을 하고요."), ("claim", "이게 원인이 아닌가."),
+                       ("example", "예를 들면 옆 동네에서 공사를 해도 잡힙니다."), ("condition", "만약에 물을 300도까지 데운다 치면")]:
+            self.assertTrue(md.speech_cue(key, s, "ko").search(s), (key, s))
+
+
+class SelfCorrections(unittest.TestCase):
+    def test_korean_and_english(self):
+        self.assertIn(("원자", "원자핵"), md.self_corrections("원자의, 아니 원자핵의 1만분의 1이에요"))
+        self.assertIn(("three", "four"), md.self_corrections("it took three, sorry, four years"))
+
+    def test_plain_negation_is_not_a_correction(self):
+        self.assertEqual(md.self_corrections("그게 아니라 다른 얘기예요"), [])
+
+
+class Superlatives(unittest.TestCase):
+    rows = md.table_rows('- https://example.org table: "Phase 1 70%" | "Phase 2 33%" | "Phase 3 25-30%"')
+
+    def test_rows(self):
+        self.assertEqual([r[0] for r in self.rows], ["Phase 1", "Phase 2", "Phase 3"])
+        self.assertAlmostEqual(self.rows[2][1], 27.5)
+
+    def test_superlative_against_every_row(self):
+        self.assertEqual(md.superlative_conflict("2상의 통과율이 가장 낮다.", self.rows), "Phase 3 27.5")
+        self.assertIsNone(md.superlative_conflict("1상의 통과율이 가장 높다.", self.rows))
+
+
+class Review(unittest.TestCase):
+    def test_restatement(self):
+        self.assertTrue(md.restatement("왜 단백질은 복사할 수 없을까?", '"단백질은 복사할 수 없어서"'))
+        self.assertFalse(md.restatement("왜 단백질은 복사할 수 없을까?",
+                                        '"DNA는 짝 염기가 주형이 되어 중합효소가 베끼지만, 단백질의 아미노산 서열에는 그런 짝이 없다"'))
+
+    def test_final_verdict_is_the_recheck(self):
+        q = {"q": "왜?", "verdict": "missing", "quote": "", "recheck": 'mechanism "새 줄"'}
+        self.assertEqual(md.review_final(q), ("mechanism", '"새 줄"'))
+
+
+class FactCheck(unittest.TestCase):
+    def test_parse(self):
+        t = 'checker: subagent\n## 1.1\n- "물은 100도에서 끓는다."\n  kind: own\n  verdict: ok\n  source: 교과서\n'
+        e = md.parse_factcheck(t)[md._fc_norm("물은 100도에서 끓는다.")]
+        self.assertEqual((e["verdict"], e["source"]), ("ok", "교과서"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -999,6 +999,7 @@ def load_cues(run: Path | None = None) -> list[str]:
             errs.append(f"cues: allow entries are {{word, why}} (why the word is literal in this topic): {str(e)[:60]}")
     base["allow"] = [e for e in (base.get("allow") or []) + (extra.get("allow") or []) if isinstance(e, dict) and e.get("why")]
     base["limits"] = {**(base.get("limits") or {}), **(extra.get("limits") or {})}
+    base["weak_sources"] = list(base.get("weak_sources") or []) + list(extra.get("weak_sources") or [])
 
     def comp(pats, flags=0, where=""):
         pats = [str(p) for p in pats or []]
@@ -1013,6 +1014,7 @@ def load_cues(run: Path | None = None) -> list[str]:
     CUES.clear()
     CUES["speech"] = {lang: {k: comp(v, re.I, f"speech.{lang}.{k}") for k, v in d.items()} for lang, d in (base.get("speech") or {}).items()}
     CUES["page"] = {k: comp(v, 0, f"page.{k}") for k, v in (base.get("page") or {}).items()}
+    CUES["weak_sources"] = comp(base["weak_sources"], re.I, "weak_sources") if base["weak_sources"] else None
     CUES["strength"] = []
     for e in base["strength"]:
         if not isinstance(e, dict) or not e.get("said") or not (e.get("strong") or e.get("missing")):
@@ -1678,8 +1680,14 @@ def image_gates(run: Path, figs: dict, imgs: dict) -> tuple[list[str], list[str]
         with Image.open(p) as im:
             w = im.size[0]
         cw = w * (f["box"][2] - f["box"][0]) / 100
-        if cw < MIN_W:
-            errs.append(f"figure {name}: the crop is {cw:.0f} px wide (at least {MIN_W}): find a larger copy of the image")
+        if cw < MIN_W and str((imgs.get(f.get("image")) or {}).get("no_larger") or "").strip():
+            # no larger copy exists (the manifest says where it was looked for): print it smaller rather than not at all
+            if float(f.get("width") or 100) > 100 * cw / GOOD_W + 1:
+                warns.append(f"figure {name}: the crop is {cw:.0f} px wide and no larger copy exists; print it smaller "
+                             f"(figures.yaml width: {int(100 * cw / GOOD_W)} or less)")
+        elif cw < MIN_W:
+            errs.append(f"figure {name}: the crop is {cw:.0f} px wide (at least {MIN_W}): find a larger copy of the image, or "
+                        "say in the manifest where you looked (no_larger:) and print it smaller")
         elif cw < GOOD_W and not str((imgs.get(f.get("image")) or {}).get("no_larger") or "").strip():
             warns.append(f"figure {name}: the crop is {cw:.0f} px wide; under {GOOD_W} px it may look soft in print "
                          "(find a larger copy, or write in the manifest 'no_larger: <where you looked>')")
@@ -2856,23 +2864,29 @@ def claim_pairs(doc: dict, man: dict, sp: dict, asr: list[dict], run: Path) -> l
             ko_src = lang_of(" ".join(x for _, x in sents[:20])) == "ko"
             df = {}
             anc = []
+            # a sentence that carries a view, hearsay, example or condition marker pairs on less shared wording: a
+            # line that drops the marker usually rewrites the rest too
+            marked = [ko_src and any(speech_cue(k_, x, "ko").search(x) for k_ in ("claim", "hearsay", "example", "condition", "predict"))
+                      for _, x in sents]
             for n, x in sents:
                 aa = _anchors(x, {}) if not ko_src else (_anchors(x, {}) | _ko_stems(x))
                 anc.append(aa)
                 for w in aa:
                     df[w] = df.get(w, 0) + 1
             lead_ = [x.strip() for x in (s.get("lead") or {}).get("lines") or [] if x.strip() and not x.strip().endswith("?")]
-            for p in ([lead_] if lead_ else []) + list(_paras(s)):
+            intro_ = [[x.strip() for x in it.get("lines") or [] if x.strip()] for it in s["items"] if it["type"] == "intro"]
+            for p in ([lead_] if lead_ else []) + list(_paras(s)) + [x for x in intro_ if x]:
                 for i, ln in enumerate(p):
                     cands = []
                     if ln.startswith("|") or ln.startswith("?"):
                         continue
                     if ko_src:   # shared content words weighted by rarity, as for English (bigram similarity found few pairs)
                         la = _anchors(ln, {}) | _ko_stems(ln)
-                        for (n, x), aa in zip(sents, anc):
+                        for (n, x), aa, mk in zip(sents, anc, marked):
                             common = la & aa
                             sc = sum(1 / df[w] for w in common)
-                            if len(common) >= 3 and sc >= limit("ko_pair_score", 1.0):
+                            if (len(common) >= 3 and sc >= limit("ko_pair_score", 1.0)) or \
+                                    (mk and len(common) >= 2 and sc >= limit("ko_marked_pair_score", 0.6)):
                                 cands.append((sc, n, x, common))
                     else:
                         la = _anchors(ln, gloss)
@@ -2897,6 +2911,11 @@ def _scoped(sent: str, m, common, span: int = 15):
     if common is None:
         return m
     after = [w.lower().strip(".,?!") for w in sent[m.end():].split()[:span]]
+    if lang_of(sent) == "ko":
+        # Korean ends a clause on its marker ('…줄어드는 것 같아요', '…라고들 하더라고요'): the words it governs come
+        # before it; a marker that opens the clause ('만약에 …', '예를 들면 …') governs the words after it
+        after += [w.strip(".,?!") for w in sent[:m.start()].split()[-span:]]
+        return m if any(any(c == w or c in w or (len(w) >= 2 and w in c) for w in after) for c in common) else None
     return m if any(any(c == w or (len(c) > 3 and c in w) for w in after) for c in common) else None
 
 
@@ -2957,6 +2976,68 @@ def measure_conflicts(lines: list[str]) -> list[tuple[str, list[str]]]:
             continue
         out.append((noun, list(vv)))
     return out
+
+
+KO_PARTICLE = r"(?:의|은|는|이|가|을|를|에|에서|로|으로|도|와|과|만|까지|부터)$"
+
+
+def self_corrections(text: str) -> list[tuple[str, str]]:
+    """Words a speaker corrects at once ('원자의, 아니 원자핵의 1만분의 1', 'three, sorry, four'): (said first, meant)."""
+    out = []
+    pats = [r"([^\s,.…]+)\s*[,.…]*\s*(?:아니|아니요|아니고|아니 그러니까|아 아니|정정하면|정확히는)\s*[,.…]*\s*([^\s,.…?]+)",
+            r"([^\s,.…]+),?\s+(?:sorry|I mean|no,|rather|correction)\s*,?\s+([^\s,.…?]+)"]
+    for pat in pats:
+        for m in re.finditer(pat, text):
+            old, new = (re.sub(KO_PARTICLE, "", x) for x in (m.group(1), m.group(2)))
+            if not old or not new or old == new:
+                continue
+            nw_ = set(NUM_WORDS.values()) | {"eleven", "twelve", "twenty", "thirty", "forty", "fifty", "hundred", "thousand", "million", "billion"}
+            num = (re.fullmatch(r"[\d,.]+[%a-zA-Z가-힣]{0,3}", old) and re.fullmatch(r"[\d,.]+[%a-zA-Z가-힣]{0,3}", new)) or \
+                (old.lower() in nw_ and new.lower() in nw_)
+            kin = len(old) >= 2 and len(new) >= 2 and (old[0] == new[0] or old in new or new in old)
+            if num or kin:
+                out.append((old, new))
+    return out
+
+
+def superlative_conflict(line: str, rows: list[tuple[str, float]]) -> str | None:
+    """A superlative ('2상이 가장 낮다') against every row of the source's table [(label, value)]: the row the line
+    names must be the extreme one. Returns the row that beats it, or None."""
+    m = re.search(r"(?:가장|제일|최고로|최저로)\s*(높|낮|많|적|크|작|길|짧)|(최고|최저|최대|최소)|\b(highest|lowest|largest|smallest|most|least)\b", line)
+    if not m or len(rows) < 2:
+        return None
+    w = next(x for x in m.groups() if x)
+    low = w in ("낮", "적", "작", "짧", "최저", "최소", "lowest", "smallest", "least")
+    head = line[:m.start()]
+    def label_hit(lb):
+        toks_ = [t for t in re.findall(r"[A-Za-z]+|\d+|[가-힣]+", lb) if t.lower() not in ("phase", "the", "of")]
+        return any(re.search(rf"(?<![\d]){re.escape(t)}(?![\d])", head) for t in toks_ if t)
+    named = [r for r in rows if label_hit(r[0])]
+    if len(named) != 1:
+        return None
+    lb, v = named[0]
+    beat = [r for r in rows if r is not named[0] and ((r[1] < v) if low else (r[1] > v))]
+    return f"{beat[0][0]} {beat[0][1]:g}" if beat else None
+
+
+def table_rows(notes_line: str) -> list[tuple[str, float]]:
+    """A notes.md 'table:' line ('table: "Phase 1 70%" | "Phase 2 33%" | "Phase 3 25-30%"') -> [(label, value)]; a range
+    counts by its middle."""
+    m = re.search(r"table:\s*(.+)$", notes_line)
+    if not m:
+        return []
+    rows = []
+    for part in re.split(r"\s*\|\s*", m.group(1)):
+        part = part.strip().strip("\"“”'")
+        nums = re.findall(r"\d+(?:\.\d+)?(?:\s?[–-]\s?\d+(?:\.\d+)?)?\s?%?", part)
+        if not nums:
+            continue
+        lastn = nums[-1]
+        vals = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", lastn)]
+        label = part[:part.rfind(lastn.strip())].strip(" :—-")
+        if label and vals:
+            rows.append((label, sum(vals) / len(vals)))
+    return rows
 
 
 # a site named in words ('영문 위키백과', 'Wikipedia') stands for its domain
@@ -3051,6 +3132,9 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 notes.append(f"'{said_claim.group(0)}': the original is a view or forecast; the line states it as fact")
         if said_cond and not cond_ko.search(ln) and not any(cond_ko.search(x) for x in p[max(0, a0 - 1):a0]):
             notes.append(f"'{said_cond.group(0)}': the original has a condition the line drops")
+        said_ex = next((m for m in speech_cue("example", sent).finditer(sent) if _scoped(sent, m, common)), None)
+        if said_ex and not (CUES["page"].get("example") or cond_ko).search(ln) and not stance.search(ln):
+            notes.append(f"'{said_ex.group(0)}': the original gives it as an example or a supposition; the line states it as fact")
         notes += [w for w in strength_warnings(sent, ln) if not (said_claim and said_claim.group(0) in w)]
         hs = speech_cue("hearsay", sent).search(sent)
         if hs and _scoped(sent, hs, common) and not CUES["page"]["hearsay"].search(ln) and not stance.search(ln):
@@ -3219,6 +3303,17 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                     or (term and re.search(pat + r"\s?\(" + re.escape(term), body[i], re.I))]
             if hits and defs and hits[0] < defs[0]:
                 warns.append(f"glossary: '{use}' is used before the line that explains it: {body[hits[0]][:50]}")
+            if e.get("define") is True:
+                # a term the page defines: the definition is checked against a reference definition (a textbook, an agency)
+                ref = str(e.get("define_ref") or "")
+                if not ref.strip():
+                    errs.append(f"glossary '{use}': define: true needs define_ref: the reference definition and its source "
+                                "('\"…\" — textbook / agency URL'); the page's definition is checked against it")
+                elif defs:
+                    rq = " ".join(re.findall(r"[\"“]([^\"”]+)[\"”]", ref)) or ref
+                    shared = (_ko_stems(rq) | _anchors(rq, {})) & (_ko_stems(body[defs[0]]) | _anchors(body[defs[0]], {}))
+                    if len(shared - {use.lower(), use}) < 2:
+                        warns.append(f"glossary '{use}': the page's definition shares little with define_ref; check it: {body[defs[0]][:50]}")
 
     # 10. a cause cited to a turn: the turn has a causal word and shares a word with the sentence (work/causes.md)
     cpath = run / "work" / "causes.md"
@@ -3269,6 +3364,22 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
     # work/mechanisms.md (claim -> mechanism -> source -> where on the page) and visible on the page
     mp = run / "work" / "mechanisms.md"
     secs_ = [(a, s) for a in doc["acts"] for s in a["sections"]]
+    # the floor the outline lists for a section ('floor: 혈액 응고, 비타민 K' / '바닥: …'): each item is explained on the page
+    olines_ = (run / "work" / "outline.md").read_text(encoding="utf-8").splitlines() if (run / "work" / "outline.md").exists() else []
+    floor_of = {}
+    for a, s in secs_:
+        for x in _outline_block(olines_, s["num"]).splitlines():
+            mf = re.search(r"(?:floor|바닥)\s*:\s*(.+)", x)
+            if mf:
+                ftxt = re.split(r"[.。]\s|\s(?:그림|인용|figure|quote|chain|사슬)\s*:", mf.group(1))[0]
+                floor_of.setdefault(s["num"], []).extend(t.strip(" .") for t in re.split(r"[,，;、/]|\s→\s", ftxt) if t.strip(" ."))
+    for a, s in secs_:
+        pg_ = _section_page_text(s)
+        for item in floor_of.get(s["num"], []):
+            st_ = _ko_stems(item) | _anchors(item, {})
+            if st_ and not any(w in pg_ or w.lower() in pg_.lower() for w in st_ if len(w) >= 2):
+                errs.append(f"work/outline.md {s['num']}: the floor item '{item[:30]}' is not explained on the page; explain it "
+                            "(what it is and how it works) or take it off the floor list")
     if not mp.exists():
         warns.append("work/mechanisms.md is missing: for each claim the handout relays, write the textbook mechanism under it, "
                      "its source and where the page explains it (WRITE.md 2)")
@@ -3284,7 +3395,7 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 cur[k] = v.strip().strip("'\"")
         have = {e["sec"] for e in ments}
         planned = [e for e in ments if e["kind"] == "claim"]
-        if ments and not planned and len(secs_) >= 2:
+        if ments and not planned and len(secs_) >= 2 and not floor_of:
             errs.append("work/mechanisms.md plans no mechanism at all (every item is none): the floor plan is the point of the "
                         "step. Write each claim's mechanism at textbook-concept level (what happens and why, no synthesis, "
                         "reagents or procedures, WRITE.md 3), and keep 'none: <why>' for sections that relay no claim")
@@ -3303,9 +3414,10 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 s_ = next((s for a, s in secs_ if s["num"] == e["sec"]), None)
                 said_ = " ".join(correct(by[n]["text"], asr) for n in (s_ or {}).get("_src") or [] if n in by)
                 mc = speech_cue("cause", said_).search(said_) if said_ else None
-                if mc:
-                    warns.append(f"work/mechanisms.md [{e['sec']}] none: the section's turns give causes ('{mc.group(0)}'); plan the "
-                                 "mechanism under them (none is for a section that relays no claim)")
+                if mc and not floor_of.get(e["sec"]):
+                    errs.append(f"work/mechanisms.md [{e['sec']}] none: the section's turns give causes ('{mc.group(0)}'); plan the "
+                                "mechanism under them (none is for a section that relays no claim). If the plan cannot be written "
+                                "(a tool refusal), list the section's floor in outline.md ('floor: A, B') and explain them on the page")
                 continue
             if not e.get("mechanism") or not e.get("source"):
                 warns.append(f"work/mechanisms.md [{e['sec']}] '{e['claim'][:40]}': needs mechanism: and source: (general knowledge or a paper)")
@@ -3315,6 +3427,10 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 warns.append(f"work/mechanisms.md [{e['sec']}] '{e['claim'][:40]}': a device or a named thing needs its own paper as "
                              "the source (the speaker's or collaborators' first); a general word can mean another thing there")
             w_ = re.sub(r"\s+", " ", e.get("where") or "")
+            mstem = {x for x in (_ko_stems(e["mechanism"]) | _anchors(e["mechanism"], {})) if len(x) >= 2}
+            if w_ and mstem and not any(x in w_ or x.lower() in w_.lower() for x in mstem):
+                warns.append(f"work/mechanisms.md [{e['sec']}] '{e['claim'][:40]}': the where: phrase shares no word with the "
+                             "mechanism: the page explains something else there; quote the line that explains this mechanism")
             if not w_ or w_ not in page_of.get(e["sec"], ""):
                 warns.append(f"work/mechanisms.md [{e['sec']}] '{e['claim'][:40]}': the mechanism is not on the page "
                              f"('where:' quotes a phrase of section {e['sec']} that explains it)")
@@ -3837,8 +3953,53 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 warns.append(f"figure {f_.get('name')} box {an.get('n')}: the {', '.join(hit_edges)} runs through letters or marks "
                              "of the image; move it into a gap so nothing is cut (look at work/grid/)")
 
+    # 43c. a number badge laid on drawn content (letters, lines): the badge hides what it points at
+    for f_ in (figs or {}).values():
+        cp = run / "doc" / "fig" / f"{f_.get('name')}.png"
+        if not cp.exists() or not f_.get("anno") or len(f_.get("box") or []) != 4:
+            continue
+        with _Im.open(cp) as im1:
+            rgb = im1.convert("RGB")
+            W1, H1 = rgb.size
+            hist1 = rgb.convert("L").histogram()
+            px = rgb.load()
+        if sum(hist1[200:]) < 0.6 * W1 * H1:
+            continue   # a photo: a badge on it covers texture, not a label
+        fl, ft, fr, fb = f_["box"]
+        half = max(3, round(11 / (680 * float(f_.get("width") or 100) / 100) * W1))
+        for an in f_["anno"]:
+            if not isinstance(an, dict) or len(an.get("tag") or []) != 2:
+                continue
+            cx = (an["tag"][0] - fl) / (fr - fl) * W1
+            cy = (an["tag"][1] - ft) / (fb - ft) * H1
+            ink_, tot_ = 0, 0
+            for yy in range(int(cy - half), int(cy + half) + 1):
+                for xx in range(int(cx - half), int(cx + half) + 1):
+                    if 0 <= xx < W1 and 0 <= yy < H1:
+                        tot_ += 1
+                        r_, g_, b_ = px[xx, yy]
+                        ink_ += (r_ * 299 + g_ * 587 + b_ * 114) // 1000 < 140 or max(r_, g_, b_) - min(r_, g_, b_) > 150
+            if tot_ and ink_ / tot_ > limit("badge_ink", 0.06):
+                warns.append(f"figure {f_.get('name')} badge {an.get('n')}: it sits on drawn content ({ink_ / tot_:.0%} of the badge "
+                             "area is ink: letters or lines); move its tag point into empty space next to the box")
+
+    # 43d. an anno box said to hold a named thing (anno contains:) holds it: the PDF page's words inside the box
+    for f_ in (figs or {}).values():
+        wp = run / "images" / (Path(str(f_.get("image") or "x")).stem + ".words.json")
+        if not wp.exists():
+            continue
+        words_ = json.loads(wp.read_text(encoding="utf-8"))
+        for an in f_.get("anno") or []:
+            if not isinstance(an, dict) or not an.get("contains") or len(an.get("box") or []) != 4:
+                continue
+            l, t, r, b = an["box"]
+            inside = " ".join(w[4] for w in words_ if w[0] >= l - 0.5 and w[2] <= r + 0.5 and w[1] >= t - 0.5 and w[3] <= b + 0.5)
+            if str(an["contains"]).lower() not in inside.lower():
+                warns.append(f"figure {f_.get('name')} box {an.get('n')}: contains: '{an['contains']}' is not inside the box "
+                             f"(the words inside: '{inside[:40]}'); move the box onto it")
+
     # 43b. the plan and the reader review (check fails on these; the build lists them while the handout grows)
-    rv = review_gates(run, doc)
+    rv = review_gates(run, doc) + factcheck_gates(run, doc, sp)
     if rv:
         warns.append(f"plan and review: {len(rv)} open item(s) ('check' fails until they are done): " + "; ".join(rv[:3])
                      + (" …" if len(rv) > 3 else ""))
@@ -4051,6 +4212,171 @@ def pair_gates(doc: dict, man: dict, sp: dict, asr: list[dict], off: dict | None
                 warns.append(f"section {s['num']}: the answer to the question at §{n} (§{n + 1}, {len(toks(nx['text']))} words) is "
                              "not rendered on the page; give its point, or move the turns to cut with a why")
                 break
+
+    # 55. a value the speaker corrected at once ('원자의, 아니 원자핵의'): the page uses the corrected one
+    for a, s in secs_:
+        pg_ = _section_page_text(s)
+        for n in s.get("_src") or []:
+            if n not in by:
+                continue
+            txt_ = correct(by[n]["text"], asr) + (" " + correct(by[n + 1]["text"], asr) if n + 1 in by else "")
+            for old, new in self_corrections(txt_):
+                if re.search(rf"(?<![\w가-힣]){re.escape(old)}(?![\w])", pg_) and new not in pg_:
+                    errs.append(f"section {s['num']}: the speaker corrected '{old}' to '{new}' (§{n}); the page uses the first word. "
+                                "A slip the speaker fixed is written as fixed (STYLE.md 3)")
+
+    # 56. a superlative read off a source's table holds against every row of it (notes.md 'table:' line)
+    for a, s in secs_ + [(a, a) for a in doc["acts"]]:
+        lines_ = [l for p in _paras(s) for l in p] + [x for it in s["items"] if it["type"] == "note" for x in it.get("lines") or []]
+        note_keys = [k for it in s["items"] if it["type"] == "note" for k in _src_keys(" ".join(it.get("lines") or []))]
+        for ln in lines_:
+            # a ranking of measured values ('통과율이 가장 낮다'), not 'up to' (최대 200 m) or a definition (가장 작은 직사각형)
+            if not re.search(r"(?:가장|제일)\s*(?:높|낮|많|적)|최고|최저|\b(?:highest|lowest)\b", ln) or \
+                    not re.search(r"\d|율|률|비율|rate", ln):
+                continue
+            keys_ = _src_keys(ln) or note_keys
+            if not keys_:
+                continue
+            tl_ = [x for x, _ in notes_lines if "table:" in x and any(k.rstrip("/").lower() in x.lower() for k in keys_)]
+            if not tl_:
+                if re.search(r"\d", ln) or note_keys:
+                    warns.append(f"{s['num']}: a superlative from a source ('{ln[:40]}'); save every row of the source's table in "
+                                 "work/notes.md ('<source> table: \"row value\" | …') and check it against each row")
+                continue
+            hit = superlative_conflict(ln, [r for x in tl_ for r in table_rows(x)])
+            if hit:
+                errs.append(f"{s['num']}: '{ln[:50]}' is not the extreme of the source's table (row {hit}); fix the superlative")
+
+    # 57. a note's year from a saved snippet that holds several dates: one event per snippet
+    for a, s in secs_:
+        for it in s["items"]:
+            if it["type"] != "note":
+                continue
+            for nt in it.get("lines") or []:
+                yrs = set(re.findall(r"(?<!\d)(?:1[5-9]|20)\d\d(?!\d)", re.sub(r"https?://\S+", " ", nt)))
+                if not yrs:
+                    continue
+                # each saved snippet on its own (the bibliographic years of a line are not a snippet)
+                sy = set()
+                for sn in snippets_for(_src_keys(nt), notes_lines):
+                    # a period ('2011–2020') is one date
+                    ys_ = set(re.findall(r"(?<!\d)(?:1[5-9]|20)\d\d(?!\d)", re.sub(r"((?:1[5-9]|20)\d\d)\s?[–-]\s?(?:1[5-9]|20)?\d\d(?!\d)", r"\1", sn)))
+                    if yrs & ys_ and len(ys_) >= 2 and not re.fullmatch(r"[\d\s–-]+", sn.strip()):
+                        sy = ys_
+                        break
+                if sy:
+                    warns.append(f"{s['num']}: the note's year {', '.join(sorted(yrs & sy))} comes from saved words holding several "
+                                 f"dates ({', '.join(sorted(sy)[:4])}); save one event per snippet and check the year is that event's: {nt[:40]}")
+
+    # 58. one way to name each speaker; '이 교수' reads as 'this professor'
+    body_txt = " ".join(ln for _, ln in hd._body_lines(doc))
+    for nm, pid in names.items():
+        x = (sp.get("_people") or {}).get(pid) or {}
+        ko = str(x.get("ko") or "")
+        if not re.fullmatch(r"[가-힣]{3}", ko) or nm != ko:
+            continue
+        sur = ko[0]
+        titled = re.findall(rf"(?<![가-힣]){sur} (?:교수|박사|대표|소장|연구원|기자|작가|위원|원장|선생)", body_txt)
+        full = len(re.findall(rf"(?<![가-힣]){ko}", body_txt))
+        if sur in "이그저" and titled:
+            warns.append(f"'{titled[0]}' reads as 'this/that {titled[0].split()[1]}'; name {ko} in full")
+        elif titled and full >= 3 and len(titled) >= 2:
+            warns.append(f"{ko} is named two ways after the first mention ({full} times in full, {len(titled)} as '{titled[0]}'); "
+                         "keep one form")
+
+    # 59. the prologue's intro says what the talk is about; the cast line already says who is speaking
+    intro_ = " ".join(x for a in doc["acts"] if a["num"] == "00" for it in a["items"] if it["type"] == "intro" for x in it.get("lines") or [])
+    for pid, x in (sp.get("_people") or {}).items():
+        ko = str(x.get("ko") or "")
+        aff = [w for w in re.findall(r"[가-힣A-Za-z]{2,}(?:대학교|대학|연구원|연구소|회사|병원)", str(x.get("about") or ""))]
+        if ko and ko in intro_ and (any(w in intro_ for w in aff) or re.search(rf"{ko}\s?(?:교수|박사|대표)", intro_)):
+            warns.append(f"intro: it introduces {ko} again (name and affiliation are on the cast line); say what the talk is about")
+            break
+
+    # 60. a paper's figure says which step of the section's chain it shows (figures.yaml shows_step:)
+    for f_ in (figs or {}).values():
+        e = (imgs or {}).get(f_.get("image")) or {}
+        if re.search(r"doi\.org|/doi/|arxiv|pmc|ncbi|nature\.com|science\.org|sciencedirect|springer|wiley|acs\.org|rsc\.org|plos|biorxiv",
+                     str(e.get("url") or "") + " " + str(e.get("page") or ""), re.I) and not str(f_.get("shows_step") or "").strip():
+            warns.append(f"figure {f_.get('name')}: a paper's figure; say which step of the section's chain it shows "
+                         "(figures.yaml shows_step:) and list the paper's other figures you looked at in considered.yaml")
+        if str(e.get("axis_lang") or "").strip() and str(e["axis_lang"]).strip().lower() not in ("ko", "en", "none"):
+            warns.append(f"figure {f_.get('name')}: its labels are in '{e['axis_lang']}'; the reader reads Korean and English: "
+                         "find a version in either, or redraw the labels")
+
+    # 61. a line that points at 'this graph' while the figure is a stand-in for the speaker's own
+    for a, s in secs_:
+        stand_in = [nm_ for it in s["items"] if it["type"] == "figure" for nm_ in [it.get("arg")]
+                    if re.search(r"아니다|아닌|대신|대체|not the|instead|stand-in", str(((figs or {}).get(nm_) or {}).get("matches_claim") or ""))]
+        if stand_in:
+            for ln in [l for p in _paras(s) for l in p]:
+                if re.search(r"이 (?:그래프|그림|도표|지도|사진)|this (?:graph|figure|chart|map)", ln) and any(_has_name(ln, nm) for nm in names):
+                    warns.append(f"section {s['num']}: '{ln[:40]}' points at the figure as the speaker's, but figure {stand_in[0]} is a "
+                                 "stand-in (its matches_claim says so); say whose figure it is")
+                    break
+
+    # 62. the same conclusion in many places (headline, act summaries, leads, body, notes): say it where it is used
+    spots = [("title", str(doc["meta"].get("title") or ""))] + [(a["num"], str((a.get("attrs") or {}).get("summary") or "")) for a in doc["acts"]]
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            spots += [(node["num"], x) for x in (node.get("lead") or {}).get("lines") or [] if not x.strip().endswith("?")]
+            spots += [(node["num"], x) for p in _paras(node) for x in p]
+            spots += [(node["num"], x) for it in node["items"] if it["type"] == "note" for x in it.get("lines") or []]
+    spots = [(pl, re.sub(r"\((?:https?://|[^()]*\.[a-z]{2,6}\b)[^()]*\)|https?://\S+", "", x).strip()) for pl, x in spots]
+    spots = [(pl, x) for pl, x in spots if len(x) >= 15]
+    seen_c = set()
+    for i, (pl, x) in enumerate(spots):
+        like = {pl2 for j, (pl2, y) in enumerate(spots) if j != i and _sim(x, y) >= 0.45}
+        if len(like) + 1 > limit("conclusion_repeat", 3) and x[:15] not in seen_c:
+            seen_c.add(x[:15])
+            warns.append(f"one conclusion is stated in {len(like) + 1} places ({', '.join(sorted(like | {pl})[:6])}): '{x[:40]}'; "
+                         "say it once where it is used and build on it")
+
+    # 63. a section that ends on the talk instead of the point: an attribution tail or the host's analogy
+    for a, s in secs_:
+        ps = list(_paras(s))
+        if not ps:
+            continue
+        last = ps[-1][-1]
+        if any(_has_name(last, nm) for nm in names) and re.search(r"(?:생각|견해|설명|말)이다[.]?$|라고 (?:본다|말한다|덧붙인다)[.]?$", last):
+            warns.append(f"section {s['num']}: it ends on whose view it is ('{last[:40]}'); end on the point the section explains")
+
+    # 64. weak sources (cues.yaml weak_sources: aggregators, AI news sites): cite the primary source
+    weak = CUES.get("weak_sources")
+    if weak is not None:
+        for a, s in secs_:
+            for it in s["items"]:
+                if it["type"] == "note":
+                    for nt in it.get("lines") or []:
+                        mw = weak.search(nt)
+                        if mw:
+                            warns.append(f"{s['num']}: the note cites '{mw.group(0)}', a secondary source (cues.yaml weak_sources); "
+                                         f"cite the primary one (the paper, the company's or agency's own release): {nt[:40]}")
+
+    # 65. a search is not a source: '(국내 뉴스 검색)' on the page; 'nothing found' stays in work/notes.md
+    for a, s in secs_ + [(a, a) for a in doc["acts"]]:
+        for it in s["items"]:
+            if it["type"] != "note":
+                continue
+            for nt in it.get("lines") or []:
+                ms = re.search(r"\((?:[^()]*?\s)?(?:검색|찾아봄|찾아본|searched|search)\)|검색(?:해|으로)? (?:찾지|확인하지) 못", nt)
+                if ms and not _src_keys(nt):
+                    errs.append(f"{s['num']}: the note gives a search as its source ('{ms.group(0)}'); cite what was found, or "
+                                "keep 'nothing found' in work/notes.md only: {nt[:40]}".replace("{nt[:40]}", nt[:40]))
+
+    # 66. a large cut is visible to the reader: more than cut_share of the used minutes cut needs a prologue note
+    cut_n = set(doc.get("_cut") or [])
+    if cut_n:
+        dur = lambda t, i: max(0.0, (_secs(man["sections"][i + 1]["start"]) if i + 1 < len(man["sections"]) else _secs(t.get("end") or t["start"]) or 0)
+                                - (_secs(t["start"]) or 0)) / 60
+        cut_m = sum(dur(t, i) for i, t in enumerate(man["sections"]) if t["n"] in cut_n)
+        used_m = sum(dur(t, i) for i, t in enumerate(man["sections"]) if any(t["n"] in (s.get("_src") or []) for _, s in secs_))
+        if used_m and cut_m > limit("cut_share", 0.2) * used_m:
+            pro = " ".join(x for a in doc["acts"] if a["num"] == "00" for it in a["items"] if it["type"] in ("note", "intro")
+                           for x in it.get("lines") or [])
+            if not (re.search(r"\d{1,2}:\d\d", pro) and re.search(r"뺐|빼고|다루지 않|싣지 않|옮기지 않|leaves out|not covered", pro)):
+                errs.append(f"the cut ({cut_m:.0f} min) is more than {limit('cut_share', 0.2):.0%} of the minutes used ({used_m:.0f} min); "
+                            "tell the reader in a prologue note what was left out and where (MM:SS–MM:SS)")
 
     # 12. a crop from a PDF page whose embedded picture is small: the render's pixels are not the picture's
     for f_ in (figs or {}).values():
@@ -4383,40 +4709,23 @@ def _voice_python() -> Path:
     return py
 
 
-def _voice_python() -> Path:
-    """A venv for the voice check, made once: resemblyzer without its declared 'webrtcvad' (which needs a C
-    compiler on some systems), with the prebuilt 'webrtcvad-wheels' that provides the same module.
-    MEDIA_VOICE_VENV names the folder (default: a cache folder in the home directory)."""
-    import os
-    import subprocess
-    d = Path(os.environ.get("MEDIA_VOICE_VENV") or Path.home() / ".cache" / "handout-pipeline" / "voice-venv")
-    py = d / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not py.exists():
-        print(f"setting up the voice check in {d} (once; downloads torch for the CPU)")
-        subprocess.run(["uv", "venv", "--quiet", "--python", "3.12", str(d)], check=True)
-        subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(py), "--no-deps", "resemblyzer"], check=True)
-        subprocess.run(["uv", "pip", "install", "--quiet", "--python", str(py), "torch", "librosa", "soundfile", "numpy",
-                        "scipy", "typing_extensions", "webrtcvad-wheels"], check=True)
-    return py
+REVIEW_HEAD = """# 독자 검토: 쓴 사람의 응답
 
+이 파일은 쓴 사람이 쓴다. 검토자의 기록(work/review-raw.md)은 검토자만 쓴다(media/REVIEW.md).
+md.sh review가 검토자가 mechanism이 아니라고 본 물음마다 칸을 만든다(이미 쓴 칸은 남긴다).
 
-REVIEW_HEAD = """# 독자 검토
+  - Q: <검토자의 물음 그대로>
+    response: <원고에 무엇을 더하거나 고쳤는가. 검토자가 다시 보고 review-raw.md에 recheck:를 적는다>
 
-md.sh review가 절마다 칸을 만든다(이미 쓴 칸은 남긴다). 첫 전체 빌드 뒤, 마지막 다시 읽기 전에 한다.
-검토자는 녹취를 보지 않고 out/handout.html만 읽는다(새 눈: 하위 에이전트를 띄우거나, 따로 시간을 두고 media/REVIEW.md의 물음표로 읽는다).
-절마다 학생이 물을 '왜/어떻게' 물음을 2–3개 적고, 그 답이 되는 페이지의 말을 따옴표로 옮긴다. 답은 정의가 아니라
-동작(무엇이 어떻게 해서 그렇게 되는가)이어야 한다. 페이지에 없으면 answer: missing으로 두고 원고에 더한 뒤 그 말을 옮기고 added:에 적는다.
-
-  - Q: <물음>?
-    answer: "<그 절 페이지에 있는 답의 말>"
-    added: <더하거나 고친 것, 없으면 none>
-  - own: "<문서가 자기 목소리로 한 설명>" — <그것을 맞춰 본 출처: URL, 논문, 교과서, §N> (절마다 하나 이상, 없으면 own: none)
-
-맨 끝에 '## 제목' 블록: claim: 제목과 헤드라인이 내세우는 자료 주장, recount: 원자료로 다시 센 결과와 그 출처.
+파일 끝 '## 제목' 블록: claim:(제목·헤드라인의 자료 주장), recount:(원자료로 다시 센 결과와 출처),
+period:(센 기간. 녹음 시점까지. 녹음 시점을 무엇으로 좁혔는가).
 """
+
+REVIEW_VERDICTS = ("mechanism", "restatement", "missing", "wrong")
 
 
 def _review_blocks(text: str) -> dict:
+    """'## N.M' blocks of review files -> [{q, and the 'key: value' lines under it}]."""
     out, cur = {}, None
     for ln in text.splitlines():
         m = re.match(r"^##\s+(\d+(?:\.\d+)?)\b", ln)
@@ -4424,15 +4733,48 @@ def _review_blocks(text: str) -> dict:
             cur = m.group(1)
             out[cur] = []
             continue
+        if ln.startswith("## "):
+            cur = None
+            continue
         if cur is None:
             continue
         mq = re.match(r"^\s*-\s*Q:\s*(.*)$", ln)
         if mq:
-            out[cur].append({"q": mq.group(1).strip(), "answer": None, "added": None})
-        elif out[cur] and re.match(r"^\s+(answer|added):", ln):
+            out[cur].append({"q": mq.group(1).strip()})
+        elif out[cur] and re.match(r"^\s+[a-z_]+:", ln):
             k, _, v = ln.strip().partition(":")
             out[cur][-1][k] = v.strip()
     return out
+
+
+def _act_review_blocks(text: str) -> dict:
+    """'## 막 NN' blocks of work/review-raw.md -> the block's text."""
+    return {m.group(1).zfill(2): m.group(2) for m in re.finditer(r"(?ms)^##\s*(?:막|act)\s*(\d+)\b(.*?)(?=^##\s|\Z)", text)}
+
+
+def _norm_q(x: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[“”\"'‘’]", "", x)).strip().rstrip("?").strip()
+
+
+def review_final(q: dict) -> tuple[str, str]:
+    """A reviewer's question -> (final verdict, final quote): the recheck: line when the writer changed the page."""
+    v, quote = (q.get("verdict") or "").split()[0:1] or [""], q.get("quote") or ""
+    v = v[0].lower() if v else ""
+    rc = q.get("recheck") or ""
+    if rc:
+        m = re.match(r"(\w+)\s*(.*)$", rc)
+        v, quote = m.group(1).lower(), (m.group(2) or quote)
+    return v, quote
+
+
+def restatement(question: str, quote: str) -> bool:
+    """An answer that only says the question back ('단백질은 복사할 수 없어서…' to '왜 단백질은 복사할 수 없나?'):
+    it adds fewer than two content words of its own and no step of a mechanism."""
+    qs = _ko_stems(question) | _anchors(question, {})
+    words = " ".join(review_quotes(quote))
+    new = {w for w in (_ko_stems(words) | _anchors(words, {})) if not any(w == x or w.startswith(x) or x.startswith(w) for x in qs)}
+    mech = CUES["page"].get("mechanism")
+    return len(new) < 2 and not (mech and mech.search(words) and len(new) >= 1)
 
 
 def _section_page_text(s: dict) -> str:
@@ -4446,113 +4788,324 @@ def _section_page_text(s: dict) -> str:
     return re.sub(r"\s+", " ", " ".join(parts))
 
 
+def _outline_block(olines: list[str], num: str) -> str:
+    """The outline lines of one section: the line naming it and the lines under it, up to the next section."""
+    idx = [i for i, x in enumerate(olines) if re.match(rf"\s*(?:#+|[-*])?\s*(?<![\d.]){re.escape(num)}(?![\d])", x)] or \
+          [i for i, x in enumerate(olines) if re.search(rf"(?<![\d.]){re.escape(num)}(?![\d])", x)]
+    blks = []
+    for i0 in idx:
+        j = i0 + 1
+        while j < len(olines) and j < i0 + 14 and not re.match(r"\s*(?:#|-\s*\d+\.\d+\b|\d+\.\d+\b)", olines[j]):
+            j += 1
+        blks.append("\n".join(olines[i0:j]))
+    return "\n".join(blks)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 def review_gates(run: Path, doc: dict) -> list[str]:
-    """The plan and the reader review (WRITE.md 2 and 7). The build shows these as warnings while the handout grows;
-    'check' fails on them."""
+    """The plan, the reader review (questions before the page, by someone who did not write it) and the writer's
+    response (WRITE.md 2 and 7, REVIEW.md). The build shows these as warnings while the handout grows; 'check' fails."""
     probs = []
     secs = [s for a in doc["acts"] if a["num"] != "00" for s in a["sections"]]
-    # the plan: each section's question and the mechanism chain under its answer, written before the body
     op = run / "work" / "outline.md"
-    otext = op.read_text(encoding="utf-8") if op.exists() else ""
-    olines = otext.splitlines()
+    olines = op.read_text(encoding="utf-8").splitlines() if op.exists() else []
     for s in secs:
-        idx = [i for i, x in enumerate(olines) if re.search(rf"(?<![\d.]){re.escape(s['num'])}(?![\d])", x)]
-        blks = []
-        for i0 in idx:   # the line that names the section and the lines under it, up to the next section or heading
-            j = i0 + 1
-            while j < len(olines) and j < i0 + 10 and not re.match(r"\s*(?:#|-\s*\d+\.\d+\b|\d+\.\d+\b)", olines[j]):
-                j += 1
-            blks.append("\n".join(olines[i0:j]))
-        blk = "\n".join(blks)
-        if not re.search(r"(?:chain|사슬):[^\n]*(?:→|->)[^\n]*(?:→|->)", blk):
+        if not re.search(r"(?:chain|사슬):[^\n]*(?:→|->)[^\n]*(?:→|->)", _outline_block(olines, s["num"])):
             probs.append(f"work/outline.md {s['num']}: write the section's question and its mechanism chain "
                          "('chain: A → B → C', the steps the answer explains) before the body (WRITE.md 2)")
-    rp = run / "work" / "review.md"
-    if not rp.exists():
-        return probs + ["work/review.md is missing: after the first full build, run 'md.sh review <run>' and do the reader review "
-                        "(WRITE.md 7, media/REVIEW.md)"]
-    rtext = rp.read_text(encoding="utf-8")
-    blocks = _review_blocks(rtext)
-    # the document's own explanations, checked against a source (not only present); the title claim recounted
-    owns, cur_ = {}, None
-    for ln in rtext.splitlines():
-        m = re.match(r"^##\s+(\d+(?:\.\d+)?)\b", ln)
-        if m or ln.startswith("## "):
-            cur_ = m.group(1) if m else None
-            continue
-        mo = re.match(r"^\s*-?\s*own:\s*(.*)$", ln)
-        if mo and cur_:
-            owns.setdefault(cur_, []).append(mo.group(1).strip())
-    src_mark = re.compile(r"https?://|§\d|10\.\d{4,}/|arXiv|논문|교과서|paper|textbook|일반 지식|[A-Z][A-Za-z]+ (?:19|20)\d\d|\b[\w-]+\.(?:org|gov|com|edu|int|net|kr|jp|de|uk)\b")
+    w = run / "work"
+    qp, pp, rp, wp = w / "review-questions.md", w / "review-page.md", w / "review-raw.md", w / "review.md"
+    if not qp.exists():
+        return probs + ["work/review-questions.md is missing: the reviewer reads 'md.sh review <run> --ask' (the outline's "
+                        "questions and the talk, not the page) and writes the student's questions first (REVIEW.md)"]
+    qtext = qp.read_text(encoding="utf-8")
+    asked = _review_blocks(qtext)
     for s in secs:
-        ow = owns.get(s["num"], [])
-        if not ow:
-            probs.append(f"work/review.md {s['num']}: list the explanations the page gives in its own voice and the source each was "
-                         "checked against ('own: \"<sentence>\" — <source>', or 'own: none')")
-        for o in ow:
-            if re.match(r"(?i)none|없음", o):
-                continue
-            if not src_mark.search(o.split("—")[-1] if "—" in o else o):
-                probs.append(f"work/review.md {s['num']}: the explanation '{o[:40]}' names no source it was checked against; "
-                             "check it (a textbook, a paper, the field's reference) and fix the page if it is wrong")
-    tb = re.search(r"(?ms)^##\s*(?:제목|title)\b(.*?)(?=^##\s|\Z)", rtext)
-    if not tb or not re.search(r"(?m)^\s*-?\s*claim:\s*\S", tb.group(1)) or not re.search(r"(?m)^\s*-?\s*recount:\s*\S", tb.group(1)):
-        probs.append("work/review.md: add a '## 제목' block: 'claim:' (what the title and headline claim from data) and 'recount:' "
-                     "(the recount from primary data and its source, or 'no data claim')")
-    defn = re.compile(r"(?:이다|뜻한다|부른다|가리킨다|말한다|이라고 한다)[.]?$")
-    mech = CUES["page"].get("mechanism") or re.compile(r"(?!x)x")
+        n_q = len([q for q in asked.get(s["num"], []) if q["q"].strip("<>? ")])
+        if n_q < limit("review_questions", 2):
+            probs.append(f"work/review-questions.md {s['num']}: {n_q} question(s); the reviewer asks at least "
+                         f"{int(limit('review_questions', 2))} 'why/how' questions before seeing the page")
+    if not pp.exists():
+        return probs + ["work/review-page.md is missing: after the questions are written, 'md.sh review <run> --page' gives the "
+                        "reviewer the page"]
+    mh = re.search(r"questions-sha256:\s*(\w+)", pp.read_text(encoding="utf-8"))
+    if not mh or mh.group(1) != _sha(qtext):
+        probs.append("work/review-questions.md changed after the page was shown to the reviewer (review-page.md records the "
+                     "questions it was made for): questions are written before the page, not fitted to it")
+    if not rp.exists():
+        return probs + ["work/review-raw.md is missing: the reviewer marks each question's answer on the page "
+                        "(mechanism / restatement / missing / wrong) there (REVIEW.md)"]
+    rtext = rp.read_text(encoding="utf-8")
+    if not re.search(r"(?m)^reviewer:\s*\S", rtext):
+        probs.append("work/review-raw.md: name the reviewer on a 'reviewer:' line (who read it: a fresh subagent, a person); the "
+                     "writer does not review their own page")
+    raw = _review_blocks(rtext)
     norm = lambda x: re.sub(r"\s+", " ", re.sub(r"[“”\"'‘’]", "", x)).strip()
     for s in secs:
-        qs = [q for q in blocks.get(s["num"], []) if q["q"].strip("<>? ")]
-        if len(qs) < limit("review_questions", 2):
-            probs.append(f"work/review.md {s['num']}: {len(qs)} reader question(s); ask at least {int(limit('review_questions', 2))} "
-                         "'why/how' questions a student would ask about this section")
-            continue
         page = norm(_section_page_text(s))
-        for q in qs:
-            ans = q.get("answer") or ""
-            if not q["q"].rstrip().endswith("?"):
-                probs.append(f"work/review.md {s['num']}: '{q['q'][:40]}' is not a question")
-            if not ans or re.match(r"(?i)missing|없음", ans):
-                probs.append(f"work/review.md {s['num']}: '{q['q'][:40]}' has no answer on the page; add the mechanism and quote it")
+        want = {_norm_q(q["q"]) for q in asked.get(s["num"], [])}
+        got = raw.get(s["num"], [])
+        if {_norm_q(q["q"]) for q in got} != want:
+            probs.append(f"work/review-raw.md {s['num']}: the questions differ from review-questions.md; the reviewer marks the "
+                         "questions asked before the page, as asked")
+        for q in got:
+            first = (q.get("verdict") or "").split()[:1]
+            if not first or first[0].lower() not in REVIEW_VERDICTS:
+                probs.append(f"work/review-raw.md {s['num']}: '{q['q'][:30]}' needs verdict: {' | '.join(REVIEW_VERDICTS)}")
                 continue
-            parts_ = review_quotes(ans)
-            quoted = " ".join(parts_)
-            gone_ = [x for x in parts_ if norm(x) not in page]
-            if gone_:
-                probs.append(f"work/review.md {s['num']}: the answer to '{q['q'][:30]}' quotes words not in section {s['num']} "
-                             f"(each quote is copied from the page): {gone_[0][:40]}")
-            elif defn.search(quoted.strip()) and not mech.search(quoted) \
-                    and not re.search(r"(?:고|며|어서|아서|해서|[으]?면|므로|니까|때문에|도록|려고)[ ,]", quoted):
-                probs.append(f"work/review.md {s['num']}: the answer to '{q['q'][:30]}' is a definition; the question asks why or how")
-            if q.get("added") is None:
-                probs.append(f"work/review.md {s['num']}: '{q['q'][:30]}' needs an added: line (what was added, or none)")
+            v, quote = review_final(q)
+            if v != "mechanism":
+                probs.append(f"work/review-raw.md {s['num']}: '{q['q'][:30]}' is {v} on the page; the writer answers it in the "
+                             "manuscript and the reviewer marks recheck: mechanism \"<the new words>\"")
+                continue
+            gone = [x for x in review_quotes(quote) if norm(x) not in page]
+            if not quote or gone:
+                probs.append(f"work/review-raw.md {s['num']}: the answer to '{q['q'][:30]}' quotes words not in section {s['num']} "
+                             f"(each quote is copied from the page): {(gone or [''])[0][:40]}")
+            elif restatement(q["q"], quote):
+                probs.append(f"work/review-raw.md {s['num']}: the answer to '{q['q'][:30]}' says the question back (no step of "
+                             "how or why); a restatement counts as missing")
+    acts_ = _act_review_blocks(rtext)
+    for a in doc["acts"]:
+        if a["num"] == "00":
+            continue
+        blk = acts_.get(a["num"])
+        if blk is None:
+            probs.append(f"work/review-raw.md: no '## 막 {a['num']}' block (A–G, one line each, and a line per quote)")
+            continue
+        miss = [k for k in "ABCDEFG" if not re.search(rf"(?m)^\s*-?\s*{k}\s*[:：]\s*\S", blk)]
+        if miss:
+            probs.append(f"work/review-raw.md 막 {a['num']}: items {', '.join(miss)} missing (REVIEW.md: one line each, 'none' if none)")
+        for s in a["sections"]:
+            for it in s["items"]:
+                if it["type"] == "quote":
+                    t_ = str(it.get("arg") or "").split()[0] if it.get("arg") else ""
+                    if t_ and t_ not in blk:
+                        probs.append(f"work/review-raw.md 막 {a['num']}: no line for quote {t_} (what is lost if it were paraphrased)")
+    wtext = wp.read_text(encoding="utf-8") if wp.exists() else ""
+    resp = {_norm_q(q["q"]): q for qs_ in _review_blocks(wtext).values() for q in qs_}
+    for s in secs:
+        for q in raw.get(s["num"], []):
+            first = ((q.get("verdict") or "").split()[:1] or [""])[0].lower()
+            if first in REVIEW_VERDICTS and first != "mechanism" and not (resp.get(_norm_q(q["q"])) or {}).get("response"):
+                probs.append(f"work/review.md {s['num']}: '{q['q'][:30]}' was {first}; write response: (what the page now says)")
+    tb = re.search(r"(?ms)^##\s*(?:제목|title)\b(.*?)(?=^##\s|\Z)", wtext)
+    if not tb or not re.search(r"(?m)^\s*-?\s*claim:\s*\S", tb.group(1)) or not re.search(r"(?m)^\s*-?\s*recount:\s*\S", tb.group(1)):
+        probs.append("work/review.md: add a '## 제목' block: 'claim:' (what the title and headline claim from data), 'recount:' "
+                     "(the recount from primary data and its source, or 'no data claim') and 'period:'")
+    elif not re.search(r"(?mi)^\s*-?\s*recount:\s*no data claim", tb.group(1)) and not re.search(r"(?m)^\s*-?\s*period:\s*\S", tb.group(1)):
+        probs.append("work/review.md '## 제목': add 'period:' (the recount runs to the recording date, not the upload date, and "
+                     "says what dates the recording)")
     return probs
 
 
+def _section_turn_text(s: dict, by: dict, asr: list, sp: dict) -> list[str]:
+    out = []
+    for n in s.get("_src") or []:
+        if n in by:
+            who = ", ".join(sorted({w for _, _, w in turn_segments(n, toks(correct(by[n]["text"], asr)), sp)}))
+            out.append(f"§{n} {short_time(by[n]['start'])} {who}: {correct(by[n]['text'], asr)}")
+    return out
+
+
 def cmd_review(a) -> None:
-    """Write work/review.md: a block per section with its title and lead question, keeping blocks already filled."""
+    """The reader review in three steps (REVIEW.md): --ask gives the reviewer the outline's questions and the talk;
+    --page gives the page once the questions are written; without a flag, work/review.md gets a response slot for
+    each question the reviewer did not find answered by a mechanism."""
     run = hd.run_dir(a.run)
     doc = hd.parse_manuscript((run / "doc" / "handout.md").read_text(encoding="utf-8"))
-    rp = run / "work" / "review.md"
-    old = rp.read_text(encoding="utf-8") if rp.exists() else ""
-    have = {}
-    for part in re.split(r"(?m)^(?=##\s+\d)", old):
-        m = re.match(r"##\s+(\d+(?:\.\d+)?)\b", part)
-        if m:
-            have[m.group(1)] = part.rstrip() + "\n"
+    secs = [(a_, s) for a_ in doc["acts"] if a_["num"] != "00" for s in a_["sections"]]
+    w = run / "work"
+    if getattr(a, "ask", False):
+        man = hd.manifest(run)
+        sp, _ = load_speakers(run, man)
+        asr, _ = load_asr(run)
+        by = {t["n"]: t for t in man["sections"]}
+        olines = (w / "outline.md").read_text(encoding="utf-8").splitlines() if (w / "outline.md").exists() else []
+        out = ["# 검토자에게: 물음 먼저", "",
+               "페이지(핸드아웃)는 아직 보지 않는다. 절마다 outline의 물음과 그 절이 쓰는 녹취를 읽고, 이 분야를 처음 배우는",
+               "학생이 물을 '왜 / 어떻게' 물음을 2–3개 work/review-questions.md에 적는다(꼴은 REVIEW.md).", ""]
+        for a_, s in secs:
+            blk = _outline_block(olines, s["num"])
+            qline = next((x.strip() for x in blk.splitlines() if "?" in x), "")
+            out += [f"## {s['num']} {s['title']}", f"outline 물음: {qline}", ""] + _section_turn_text(s, by, asr, sp) + [""]
+        (w / "review-ask.md").write_text("\n".join(out), encoding="utf-8")
+        print(f"work/review-ask.md: {len(secs)} sections; the reviewer writes work/review-questions.md before seeing the page")
+        return
+    if getattr(a, "page", False):
+        qp = w / "review-questions.md"
+        if not qp.exists():
+            raise SystemExit("work/review-questions.md is missing: the reviewer writes the questions first (--ask)")
+        qtext = qp.read_text(encoding="utf-8")
+        out = ["# 검토자에게: 페이지", "", f"questions-sha256: {_sha(qtext)}", "",
+               "물음을 적은 뒤에 읽는다. out/handout.html을 열어 읽고(그림과 함께), 물음마다 답이 되는 페이지의 말을 따옴표로",
+               "옮기고 mechanism / restatement / missing / wrong 가운데 하나로 적는다. 아래는 절마다 페이지의 글이다(대조용).", ""]
+        for a_, s in secs:
+            out += [f"## {s['num']} {s['title']}", _section_page_text(s), ""]
+        (w / "review-page.md").write_text("\n".join(out), encoding="utf-8")
+        print("work/review-page.md: the reviewer now reads the page and writes work/review-raw.md (REVIEW.md)")
+        return
+    rp = w / "review-raw.md"
+    raw = _review_blocks(rp.read_text(encoding="utf-8")) if rp.exists() else {}
+    wp = w / "review.md"
+    old = wp.read_text(encoding="utf-8") if wp.exists() else ""
+    have = {_norm_q(q["q"]): q for qs_ in _review_blocks(old).values() for q in qs_}
     out = [REVIEW_HEAD]
-    for a_ in doc["acts"]:
-        if a_["num"] == "00":
+    for a_, s in secs:
+        open_ = [q for q in raw.get(s["num"], []) if ((q.get("verdict") or "").split()[:1] or [""])[0].lower() not in ("", "mechanism")]
+        if not open_:
             continue
-        for s in a_["sections"]:
-            out.append(have.get(s["num"]) or (f"## {s['num']} {s['title']}\n(리드: {(s.get('lead') or {}).get('q', '')})\n\n"
-                                               "- Q: \n  answer: \n  added: \n- Q: \n  answer: \n  added: \n- own: \n"))
-    # the act notes and the title block (any '## ' block without a section number) are kept as written
+        out.append(f"## {s['num']} {s['title']}")
+        for q in open_:
+            out += [f"- Q: {q['q']}", f"  response: {(have.get(_norm_q(q['q'])) or {}).get('response', '')}"]
+        out.append("")
     other = [p_.rstrip() + "\n" for p_ in re.split(r"(?m)^(?=##\s)", old) if re.match(r"##\s+(?!\d)", p_)]
-    out += other if any(re.match(r"##\s*(?:제목|title)\b", p_) for p_ in other) else other + ["## 제목\n- claim: \n- recount: \n"]
-    rp.write_text("\n".join(out), encoding="utf-8")
-    print(f"work/review.md: {sum(len(a_['sections']) for a_ in doc['acts'] if a_['num'] != '00')} sections (media/REVIEW.md)")
+    out += other if any(re.match(r"##\s*(?:제목|title)\b", p_) for p_ in other) else other + ["## 제목\n- claim: \n- recount: \n- period: \n"]
+    wp.write_text("\n".join(out), encoding="utf-8")
+    print(f"work/review.md: response slots for {sum(1 for x in out if x.startswith('- Q:'))} question(s) (media/REVIEW.md)")
+
+
+# ================================================================ fact check (REVIEW.md: the second reviewer)
+
+FACT_VERDICTS = ("ok", "speaker", "wrong", "unsupported")
+RULE_WORDS = re.compile(r"보통|대개|일반적으로|흔히|늘 |항상|언제나|모든 |어느 [가-힣]+도|반드시|\b(?:always|usually|generally|every|all)\b")
+
+
+def factcheck_statements(doc: dict, names: dict) -> list[tuple[str, str, str]]:
+    """What the fact checker checks: (place, kind, sentence) for every sentence the page states (leads' answers, body,
+    notes, the prologue's intro), one sentence per entry. kind: 'attribution' when it names a speaker or keeps a view,
+    'rule' when the document states a general rule in its own voice, 'note', else 'own'."""
+    stance = CUES["page"]["stance"]
+    out = []
+
+    def sentences(lines):
+        buf = []
+        for ln in lines:
+            ln = ln.strip()
+            if not ln or ln.startswith(("|", "?")) or re.fullmatch(r"\[[^\]]+\]", ln):
+                continue
+            buf.append(ln)
+            if re.search(r"[.!?]$|[.!?][)\]”\"']$", ln):
+                yield " ".join(buf)
+                buf = []
+        if buf:
+            yield " ".join(buf)
+
+    for a in doc["acts"]:
+        for node in [a] + a["sections"]:
+            place = node["num"]
+            groups = [[x for x in (node.get("lead") or {}).get("lines") or [] if not x.strip().endswith("?")]]
+            groups += [p for p in _paras(node)] if node is not a or a["num"] == "00" else []
+            groups += [it.get("lines") or [] for it in node["items"] if it["type"] == "intro"]
+            for gr in groups:
+                for sx in sentences(gr):
+                    named = any(_has_name(sx, nm) for nm in names) or bool(CUES["page"]["speaker_ref"].search(sx))
+                    kind = "attribution" if named or (stance.search(sx) and named) else \
+                        ("rule" if RULE_WORDS.search(sx) and not re.search(r"\d", sx) else "own")
+                    out.append((place, kind, sx))
+            for it in node["items"]:
+                if it["type"] == "note":
+                    for ln in it.get("lines") or []:
+                        if ln.strip():
+                            out.append((place, "note", ln.strip()))
+    return out
+
+
+def parse_factcheck(text: str) -> dict:
+    """work/factcheck.md -> {normalized sentence: {kind, verdict, source, …}}."""
+    out, cur = {}, None
+    for ln in text.splitlines():
+        m = re.match(r'^\s*-\s*"(.*)"\s*$', ln)
+        if m:
+            cur = {"s": m.group(1)}
+            out[_fc_norm(m.group(1))] = cur
+            continue
+        if cur is not None and re.match(r"^\s+[a-z_]+:", ln):
+            k, _, v = ln.strip().partition(":")
+            cur[k] = v.strip()
+        elif ln.startswith("#"):
+            cur = None
+    return out
+
+
+def _fc_norm(x: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[“”\"'‘’]", "", x)).strip()
+
+
+FC_SRC = re.compile(r"https?://|§\d|10\.\d{4,}/|arXiv|논문|교과서|paper|textbook|[A-Z][A-Za-z]+ (?:19|20)\d\d|\b[\w-]+\.(?:org|gov|com|edu|int|net|kr|jp|de|uk)\b")
+
+
+def factcheck_gates(run: Path, doc: dict, sp: dict) -> list[str]:
+    """Every sentence on the page has a fact-check verdict from a checker who read the talk and the sources
+    (work/factcheck.md, REVIEW.md); wrong and unsupported ones are fixed before 'check' passes."""
+    fp = run / "work" / "factcheck.md"
+    if not fp.exists():
+        return ["work/factcheck.md is missing: 'md.sh factcheck <run>' lists every sentence; a fact checker with the talk and "
+                "the web gives each a verdict and a source (REVIEW.md)"]
+    text = fp.read_text(encoding="utf-8")
+    probs = []
+    if not re.search(r"(?m)^checker:\s*\S", text):
+        probs.append("work/factcheck.md: name the checker on a 'checker:' line (a subagent with the talk and the web, a person); "
+                     "the writer does not check their own page")
+    have = parse_factcheck(text)
+    missing = []
+    for place, kind, sx in factcheck_statements(doc, _names(sp)):
+        e = have.get(_fc_norm(sx))
+        if not e:
+            missing.append(f"{place}: {sx[:50]}")
+            continue
+        v = (e.get("verdict") or "").split()[:1]
+        v = v[0].lower() if v else ""
+        if v not in FACT_VERDICTS:
+            probs.append(f"work/factcheck.md {place}: '{sx[:40]}' needs verdict: {' | '.join(FACT_VERDICTS)}")
+        elif v in ("wrong", "unsupported"):
+            probs.append(f"work/factcheck.md {place}: '{sx[:40]}' is {v} ({(e.get('note') or e.get('source') or '')[:60]}); "
+                         "fix or cut the sentence on the page, then have it checked again")
+        elif v == "ok" and not FC_SRC.search(e.get("source") or ""):
+            probs.append(f"work/factcheck.md {place}: '{sx[:40]}' is ok but names no source it was checked against")
+        elif v == "speaker" and not re.search(r"§\d", e.get("source") or ""):
+            probs.append(f"work/factcheck.md {place}: '{sx[:40]}' is the speaker's: give the turn (§N) that says it")
+        if (e.get("kind") or kind) == "rule" and not (e.get("exceptions") or "").strip():
+            probs.append(f"work/factcheck.md {place}: '{sx[:40]}' states a general rule; list the document's own examples that "
+                         "break it (exceptions: none, or the example and the fix)")
+    if missing:
+        probs.append(f"work/factcheck.md: {len(missing)} sentence(s) on the page have no verdict (new or changed since the check: "
+                     f"run 'md.sh factcheck <run>' and have them checked): {missing[0]}")
+    return probs
+
+
+def cmd_factcheck(a) -> None:
+    """Write work/factcheck.md: every sentence on the page, keeping the verdicts of sentences that did not change."""
+    run = hd.run_dir(a.run)
+    doc = hd.parse_manuscript((run / "doc" / "handout.md").read_text(encoding="utf-8"))
+    man = hd.manifest(run)
+    sp, _ = load_speakers(run, man)
+    fp = run / "work" / "factcheck.md"
+    old = fp.read_text(encoding="utf-8") if fp.exists() else ""
+    have = parse_factcheck(old)
+    checker = re.search(r"(?m)^checker:.*$", old)
+    out = ["# 사실 검토", "",
+           "md.sh factcheck가 페이지의 문장을 모두 적는다(고치지 않은 문장의 판정은 남긴다). 검토자는 녹취와 웹을 보고 문장마다",
+           "verdict: ok(출처와 맞음) | speaker(그 사람의 말로 맞게 옮김, §N) | wrong | unsupported, source:(URL, 논문, 교과서, §N),",
+           "필요하면 note:를 적는다. kind: rule인 문장(일반 규칙)은 exceptions:에 문서 자신이 든 예 가운데 예외를 적는다(media/REVIEW.md).",
+           "", checker.group(0) if checker else "checker: ", ""]
+    cur = None
+    n_new = 0
+    for place, kind, sx in factcheck_statements(doc, _names(sp)):
+        if place != cur:
+            out += ["", f"## {place}"]
+            cur = place
+        e = have.get(_fc_norm(sx)) or {}
+        n_new += not e
+        out += [f'- "{sx}"', f"  kind: {e.get('kind') or kind}", f"  verdict: {e.get('verdict', '')}", f"  source: {e.get('source', '')}"]
+        for k in ("note", "exceptions"):
+            if e.get(k) or (k == "exceptions" and (e.get("kind") or kind) == "rule"):
+                out.append(f"  {k}: {e.get(k, '')}")
+    fp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"work/factcheck.md: {sum(1 for x in out if x.startswith('- \"'))} sentence(s), {n_new} without a verdict (media/REVIEW.md)")
 
 
 def cmd_check(a) -> None:
@@ -4578,6 +5131,22 @@ def cmd_check(a) -> None:
                          "an act tail that spilled onto a new page; tighten the act's last section")
     md_doc = hd.parse_manuscript((run / "doc" / "handout.md").read_text(encoding="utf-8"))
     gates["review"] = review_gates(run, md_doc)
+    man_ = hd.manifest(run)
+    sp_, _ = load_speakers(run, man_)
+    gates["factcheck"] = factcheck_gates(run, md_doc, sp_)
+    # the claims check: a flagged line stands only with a written reason (an empty check: let review-time lines through)
+    cp_ = run / "work" / "claims.md"
+    gates["claims"] = []
+    if cp_.exists():
+        cur_ = None
+        for x in cp_.read_text(encoding="utf-8").splitlines():
+            m_ = re.match(r"^- \[([^\]]+)\] (.+)$", x)
+            if m_:
+                cur_ = (m_.group(1), m_.group(2))
+            elif cur_ and x.strip().startswith("check:"):
+                if not x.strip()[6:].strip():
+                    gates["claims"].append(f"work/claims.md [{cur_[0]}] '{cur_[1][:50]}': fix the line or write check: <why it stands>")
+                cur_ = None
     warns = [w for w in warns if not w.startswith("plan and review:")]
     if getattr(a, "share", False):
         figs = {f.get("name"): f for f in (hd.load_yaml_file(run / "doc" / "figures.yaml") or []) if isinstance(f, dict)}
@@ -4654,6 +5223,15 @@ def cmd_voice(a) -> None:
             sec_f = lambda s_: sum(float(x) * 60 ** k for k, x in enumerate(reversed(s_.split(":"))))
             if m_ and sec_f(m_.group(2)) > sec_f(m_.group(1)):
                 seeds.setdefault(pid, []).append([sec_f(m_.group(1)), sec_f(m_.group(2))])
+        if pid not in seeds:
+            # no seed given: the person's self-introduction ('…김철수입니다', "I'm Jane Kim") is their own voice
+            nms = [re.escape(str(x.get(k))) for k in ("ko", "name") if x.get(k)]
+            for r_, t_ in zip(rows, man["sections"]):
+                if nms and re.search(rf"(?:{'|'.join(nms)})\s?(?:입니다|이에요|예요|이라고 합니다|라고 합니다)|\b(?:I'm|I am|my name is)\s+(?:{'|'.join(nms)})",
+                                     correct(t_["text"], asr)):
+                    seeds.setdefault(pid, []).append([r_["start"], min(r_["end"], r_["start"] + 60)])
+                    print(f"voice: {x.get('ko') or pid} seeded from the self-introduction at §{r_['n']}")
+                    break
     sj = run / "work" / "voice-seeds.json"
     sj.write_text(json.dumps(seeds), encoding="utf-8")
     subprocess.run([str(_voice_python()), "-I", str(HERE / "voice.py"), str(tj), str(wav), str(oj), str(sj)], check=True)
@@ -4674,11 +5252,25 @@ def cmd_voice(a) -> None:
         out += [f"**목소리로는 가르기 어렵다:** 차례의 절반이 가장 가까운 두 사람 사이 차이 {margins[len(margins) // 2]:.3f} 미만이다. "
                 "이 보고로 화자를 정하지 말고 녹음을 듣고, 글의 근거(이름 부름, 자기소개, 답의 내용)로 정한다.", ""]
     bad = [r for r in res["turns"] if r.get("voice") and r["who"] != "?" and r["voice"] != r["who"]]
+    # a turn right after someone is called by name ('김 교수님은 어떻게 보세요?') is likely theirs: a close call there is uncertain
+    called = []
+    byn = {t["n"]: t for t in man["sections"]}
+    for r in res["turns"]:
+        prev = byn.get(r["n"] - 1)
+        if not prev or r.get("margin") is None or r["margin"] >= 0.05:
+            continue
+        for pid, x in people.items():
+            nm_ = str(x.get("ko") or x.get("name") or "")
+            if nm_ and re.search(rf"{re.escape(nm_)}\s?(?:님|씨|교수님|박사님|대표님)|{re.escape(nm_[:1])}\s?(?:교수|박사|대표)님", prev["text"]):
+                called.append(f"- §{r['n']}: §{r['n'] - 1}이 {nm_}을(를) 부른 다음 차례인데 목소리 차이가 {r['margin']:.3f}뿐이다. 녹음을 듣고 정하거나 uncertain에 둔다")
+                break
     out += ["## 목소리가 다른 사람에 가까운 차례", ""] + ([
         f"- §{r['n']}: {nm(r['who'])}에게 주었으나 목소리는 {nm(r['voice'])}에 가깝다 ("
         + ", ".join(f"{nm(w)} {s:.2f}" for w, s in r['sims'].items()) + ")" for r in bad] or ["- 없음"]) + [""]
     odd = [r for r in res["starts"] if r.get("before") and r.get("after")
            and ((r["prev"] != r["who"]) != (r["before"] != r["after"]))]
+    if called:
+        out += ["## 이름을 부른 다음 차례(목소리 차이가 작음)", ""] + called + [""]
     out += ["## 경계와 목소리가 어긋나는 차례 시작", ""] + ([
         f"- §{r['n']} {short_time(_sec_hms(r['start']))}: 표시는 {nm(r['prev'])} → {nm(r['who'])}, 목소리는 {nm(r['before'])} → {nm(r['after'])}"
         for r in odd] or ["- 없음"]) + [""]
@@ -5090,7 +5682,11 @@ def main() -> None:
     p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
     p.set_defaults(func=cmd_transcribe)
     p = sub.add_parser("refs"); p.add_argument("run"); p.set_defaults(func=cmd_refs)
-    p = sub.add_parser("review"); p.add_argument("run"); p.set_defaults(func=cmd_review)
+    p = sub.add_parser("review"); p.add_argument("run")
+    p.add_argument("--ask", action="store_true", help="the reviewer's first step: the outline's questions and the talk, not the page")
+    p.add_argument("--page", action="store_true", help="after the questions: the page for the reviewer")
+    p.set_defaults(func=cmd_review)
+    p = sub.add_parser("factcheck"); p.add_argument("run"); p.set_defaults(func=cmd_factcheck)
     p = sub.add_parser("transcribe-check"); p.add_argument("run")
     p.add_argument("--turn-words", dest="turn_words", type=int, default=70)
     p.add_argument("--turn-words-max", dest="turn_words_max", type=int, default=170)
