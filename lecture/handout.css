@@ -1,7 +1,8 @@
 /* handout.css — fixed handout template (see .atrium/topics/visual-layout.md).
    Body (from 00 prologue on) is minimal: hierarchy by size (title / body / note),
-   greys only (0.2.2), matching a grey document-library site: no blue/red accents;
-   figure boxes and number badges are dark grey (solid = first kind, dashed/outlined = second kind).
+   base greys match a grey document-library site (0.2.3); one accent blue,
+   red only on the cover and figure overlays.
+   The cover (before 00) may use visual accents freely.
    Documents use only the blocks styled here; no inline styles in manuscripts. */
 
 :root {
@@ -12,12 +13,12 @@
   --muted: #666666;
   --lead-bar: #C8C8C8;
   --line: #DADADA;
-  --accent: #666666;
-  --accent-soft: #F6F6F6;
-  --red: #666666;
-  --red-soft: #F6F6F6;
-  --anno-r: #444444;
-  --anno-b: #444444;
+  --accent: #1F5FD6;
+  --accent-soft: #EEF3FC;
+  --red: #C62828;
+  --red-soft: #FDECEC;
+  --anno-r: #E3261F;
+  --anno-b: #1F5FD6;
 
   --f-body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
   --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -42,10 +43,10 @@
   --muted: #9E9E9E;
   --lead-bar: #4A4A4A;
   --line: #333333;
-  --accent: #9E9E9E;
-  --accent-soft: #1C1C1C;
-  --red: #9E9E9E;
-  --red-soft: #1C1C1C;
+  --accent: #5EA2FF;
+  --accent-soft: #1A2640;
+  --red: #FF6B6B;
+  --red-soft: #3A1D1D;
   color-scheme: dark;
 }
 
@@ -284,7 +285,7 @@ figure.fig img { display: block; width: auto; max-width: 100%; height: auto; max
 .zoomable { cursor: zoom-in; }
 .anno { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; }
 .anno .abox { position: absolute; border: 2px solid var(--anno-r); border-radius: 6px; pointer-events: none; }
-.anno .abox.b { border-color: var(--anno-b); border-style: dashed; }
+.anno .abox.b { border-color: var(--anno-b); }
 .anno .k {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -298,7 +299,7 @@ figure.fig img { display: block; width: auto; max-width: 100%; height: auto; max
   text-align: center;
   pointer-events: none;
 }
-.anno .k.kb { background: #FFFFFF; color: var(--anno-b); box-shadow: inset 0 0 0 2px var(--anno-b); }
+.anno .k.kb { background: var(--anno-b); }
 .crop-left-circuit { width: 100%; max-width: 660px; margin: 0 auto; overflow: hidden; }
 .crop-left-circuit img { width: 228% !important; max-width: none !important; max-height: none !important; }
 figure.fig figcaption { margin-top: 12px; font-size: var(--fs-note); line-height: 1.6; color: var(--muted); }
@@ -322,7 +323,7 @@ ul.fig-notes .n {
   font: 700 12px/22px var(--f-mono);
   text-align: center;
 }
-ul.fig-notes .n.kb { background: #FFFFFF; color: var(--anno-b); box-shadow: inset 0 0 0 2px var(--anno-b); }
+ul.fig-notes .n.kb { background: var(--anno-b); }
 ul.fig-notes strong { display: block; font-size: 15px; font-weight: 600; line-height: 1.5; color: var(--ink); }
 ul.fig-notes p { margin-top: 2px; font-size: var(--fs-note); line-height: 1.65; color: var(--muted); }
 .split-graph {

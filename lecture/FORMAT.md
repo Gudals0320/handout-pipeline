@@ -223,4 +223,4 @@ $\mu$는 노면과 타이어가 정하는 값이고, 젖으면 작아진다.
 - `<main class="wrap">` 하나가 본문 전체를 감싼다.
 - 그 안에 차례대로 `header.hero`(표지), `section.prologue-sec#prologue`(00 막, 있을 때만), `section.act#actN`(N은 1부터)이 온다.
 - 절은 `div.sec-block#sN-M`(N 막, M 절)이다.
-- 색은 `handout.css`의 변수(`--bg`, `--surface`, `--ink`, `--body`, `--muted`, `--line`, `--lead-bar`, `--accent`, `--red`, `--anno-r`, `--anno-b`)로만 정한다. 0.2.2부터 팔레트는 회색뿐이다(파랑·빨강 강조 없음). 그림 번호 상자와 배지는 짙은 회색이고, 두 번째 종류(`.b`, `.kb`)는 점선 상자와 테두리 배지로 구분한다.
+- 색은 `handout.css`의 변수(`--bg`, `--surface`, `--ink`, `--body`, `--muted`, `--line`, `--lead-bar`, `--accent`, `--red`, `--anno-r`, `--anno-b`)로만 정한다. 바탕·면·글자·선 회색과 글꼴은 회색 문서 보관 사이트와 같은 값이다. 강조는 파랑 하나(`--accent`), 빨강은 표지와 그림 번호(`--anno-r`)에만 쓴다.
